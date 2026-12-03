@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   AlertCircle,
 } from "lucide-react";
+import { LinkdLeadPipeline } from "./lead-pipeline";
 import { Dialog, request } from "./management";
 import {
   brandNames,
@@ -80,6 +81,12 @@ export function Inbound({
   workspace: Workspace;
   refresh: () => Promise<void>;
 }) {
+  const [pipeline, setPipeline] = useState(false);
+  useEffect(() => {
+    setPipeline(
+      new URLSearchParams(window.location.search).get("pipeline") === "linkd",
+    );
+  }, []);
   const [data, setData] = useState<InboundData | null>(null),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
@@ -176,6 +183,13 @@ export function Inbound({
     setter(v);
     setOffset(0);
   }
+  if (pipeline)
+    return (
+      <LinkdLeadPipeline
+        workspace={workspace}
+        onBack={() => setPipeline(false)}
+      />
+    );
   if (!data)
     return (
       <div className="panel inbound-empty">
@@ -214,6 +228,9 @@ export function Inbound({
         })}
       </div>
       <div className="operations-toolbar">
+        <button className="button primary" onClick={() => setPipeline(true)}>
+          Linkd lead pipeline
+        </button>
         {editable && (
           <button className="button primary" onClick={() => setManual(true)}>
             <Plus size={16} />

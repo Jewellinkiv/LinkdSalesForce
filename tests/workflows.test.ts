@@ -3222,3 +3222,131 @@ test("browser calling checks Twilio credentials independently of Calendly", asyn
     }
   }
 });
+
+test("Linkd configured owner wins over account owner and pipeline updates preserve attribution", async () => {
+  const service = await import("../src/server/inbound"),
+    pipeline = await import("../src/server/lead-pipeline");
+  const c = await customer(),
+    id = randomUUID();
+  const rep: User = {
+    id,
+    name: "Pipeline Rep",
+    email: `pipeline-${id}@example.test`,
+    role: "sales",
+  };
+  await db.query("INSERT INTO users(id,name,email,role) VALUES($1,$2,$3,$4)", [
+    id,
+    rep.name,
+    rep.email,
+    rep.role,
+  ]);
+  await db.query(
+    "UPDATE inbound_routing SET owner_id=$1,notify_user_ids=ARRAY[$1]::uuid[] WHERE brand='linkd'",
+    [id],
+  );
+  try {
+    const input = service.formInput.parse({
+      ...inboundForm(c.ct.email),
+      tracking: { utm_source: "instagram", utm_campaign: "pipeline-test" },
+    });
+    const r = await service.receiveForm("linkd", input),
+      again = await service.receiveForm("linkd", input);
+    assert.equal(again.id, r.id);
+    assert.equal(again.duplicate, true);
+    const list = await pipeline.leadPipeline(
+      new URLSearchParams({ owner: id }),
+    );
+    assert.equal(list.total, 1);
+    assert.equal(list.records[0].pipeline_stage, "New lead");
+    assert.equal(list.records[0].owner_id, id);
+    assert.ok(list.records[0].follow_up_at);
+    const update = {
+      id: r.id,
+      version: 1,
+      ownerId: id,
+      stage: "Contacted",
+      nextAction: "Arrange demo",
+      followUpAt: new Date(Date.now() + 86400000).toISOString(),
+      notes: "Contacted store",
+    };
+    await assert.rejects(
+      () => pipeline.updateLeadPipeline({ ...update, nextAction: "" }, rep),
+      /next action/,
+    );
+    await assert.rejects(
+      () => pipeline.updateLeadPipeline(update, { ...rep, id: admin.id }),
+      /administrator/,
+    );
+    await pipeline.updateLeadPipeline(update, rep);
+    await assert.rejects(
+      () => pipeline.updateLeadPipeline(update, rep),
+      /changed/,
+    );
+    const updated = await pipeline.leadPipeline(
+      new URLSearchParams({ owner: id, stage: "Contacted" }),
+    );
+    assert.equal(updated.total, 1);
+    assert.equal(updated.records[0].details.tracking.utm_source, "instagram");
+    await pipeline.updateLeadPipeline(
+      { ...update, version: 2, stage: "Won", nextAction: "", followUpAt: null },
+      rep,
+    );
+    assert.equal(
+      (await pipeline.leadPipeline(new URLSearchParams({ owner: id })))
+        .records[0].follow_up_at,
+      null,
+    );
+    await db.query("UPDATE users SET active=false WHERE id=$1", [id]);
+    await assert.rejects(
+      () =>
+        service.receiveForm(
+          "linkd",
+          service.formInput.parse(inboundForm("disabled-routing@example.test")),
+        ),
+      /inactive/,
+    );
+  } finally {
+    await db.query(
+      "UPDATE inbound_routing SET owner_id=NULL,notify_user_ids='{}' WHERE brand='linkd'",
+    );
+  }
+});
+
+test("pending invitations reserve a routable owner and renew without changing identity", async () => {
+  const m = await import("../src/server/management"),
+    email = `pending-${randomUUID()}@example.test`;
+  const first = await m.invite(
+    { email, name: "Pending Rep", role: "sales" },
+    admin,
+  );
+  const pending = (
+    await db.query("SELECT id,password_hash FROM users WHERE email=$1", [email])
+  ).rows[0];
+  assert.ok(pending.id);
+  assert.equal(pending.password_hash, null);
+  const second = await m.invite(
+    { email, name: "Pending Rep", role: "sales" },
+    admin,
+  );
+  await assert.rejects(
+    () =>
+      m.acceptInvite(
+        first.url.split("/").at(-1)!,
+        "secure-invitation-password",
+      ),
+    /expired/,
+  );
+  await m.acceptInvite(
+    second.url.split("/").at(-1)!,
+    "secure-invitation-password",
+  );
+  const accepted = (
+    await db.query("SELECT id,password_hash FROM users WHERE email=$1", [email])
+  ).rows[0];
+  assert.equal(accepted.id, pending.id);
+  assert.ok(accepted.password_hash);
+  await assert.rejects(
+    () => m.invite({ email, name: "Pending Rep", role: "sales" }, admin),
+    /already exists/,
+  );
+});

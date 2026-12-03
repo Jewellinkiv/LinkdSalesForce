@@ -1,3 +1,4 @@
+import { leadPipeline, updateLeadPipeline } from "./lead-pipeline";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { db, transaction, type Connection } from "./db";
@@ -119,6 +120,24 @@ async function ownerFor(
   companyId: string | null,
   retailerId: string | null,
 ) {
+  // Linkd campaign leads belong to the configured intake owner, including
+  // inquiries from stores that already have a different account owner.
+  if (brand === "linkd") {
+    const configured = (
+      await tx.query(
+        "SELECT r.owner_id,u.active FROM inbound_routing r LEFT JOIN users u ON u.id=r.owner_id WHERE r.brand=$1",
+        [brand],
+      )
+    ).rows[0];
+    if (configured?.owner_id) {
+      if (!configured.active)
+        throw new HttpError(
+          503,
+          "The Linkd intake owner is inactive. Update routing before accepting new leads.",
+        );
+      return configured.owner_id as string;
+    }
+  }
   const owner = (
     await tx.query(
       `SELECT u.id FROM users u WHERE u.active AND (
@@ -165,7 +184,7 @@ async function alertTeam(
       u.id,
       record.company_id,
       title,
-      `${record.name} · ${record.title}. Open Intake & bookings to review.`,
+      `${record.name} · ${record.title}. ${record.brand === "linkd" ? "Open the Linkd lead pipeline: https://sales.linkd.com/?view=intake&pipeline=linkd" : "Open Intake & bookings to review."}`,
       `inbound:${eventKey}:${u.id}`,
     );
 }
@@ -980,6 +999,7 @@ export async function inboundRoute(
   const json = (v: unknown) =>
     Response.json(v, { headers: { "Cache-Control": "private,no-store" } });
   if (request.method === "GET") {
+    if (path === "inbound/pipeline") return json(await leadPipeline(params));
     if (path === "inbound") return json(await inboundDashboard(params));
     if (path === "inbound/history") {
       if (!params.get("companyId") && !params.get("retailerId"))
@@ -1006,7 +1026,8 @@ export async function inboundRoute(
     return null;
   }
   requireRole(user, ["admin", "sales"]);
-  if (path === "inbound/update") await updateInbound(body, user);
+  if (path === "inbound/pipeline") await updateLeadPipeline(body, user);
+  else if (path === "inbound/update") await updateInbound(body, user);
   else if (path === "inbound/prospect")
     return json(
       await inboundToProspect(z.object({ id: z.uuid() }).parse(body).id, user),
