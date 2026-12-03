@@ -707,14 +707,31 @@ export const inviteInput = z.object({
 export async function invite(input: z.infer<typeof inviteInput>, actor: User) {
   const token = randomBytes(32).toString("hex");
   await transaction(async (tx) => {
+    await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+      `invite:${input.email.toLowerCase()}`,
+    ]);
+    const existing = (
+      await tx.query("SELECT * FROM users WHERE lower(email)=$1 FOR UPDATE", [
+        input.email.toLowerCase(),
+      ])
+    ).rows[0];
     if (
-      (
-        await tx.query("SELECT id FROM users WHERE lower(email)=$1", [
-          input.email.toLowerCase(),
-        ])
-      ).rowCount
+      existing &&
+      (existing.password_hash ||
+        !existing.active ||
+        existing.role !== input.role)
     )
       throw new HttpError(409, "This user already exists.");
+    // Reserve the owner identity before activation; a null password cannot sign in.
+    if (!existing)
+      await tx.query(
+        "INSERT INTO users(id,name,email,role) VALUES($1,$2,$3,$4)",
+        [randomUUID(), input.name, input.email.toLowerCase(), input.role],
+      );
+    await tx.query(
+      "UPDATE invitations SET expires_at=now() WHERE lower(email)=$1 AND accepted_at IS NULL",
+      [input.email.toLowerCase()],
+    );
     await tx.query(
       "INSERT INTO invitations(id,email,name,role,token_hash,expires_at) VALUES ($1,$2,$3,$4,$5,now()+interval '3 days')",
       [
@@ -751,10 +768,33 @@ export async function acceptInvite(token: string, password: string) {
       )
     ).rows[0];
     if (!row) throw new HttpError(404, "Invitation expired or already used.");
-    await tx.query(
-      "INSERT INTO users(id,name,email,role,password_hash) VALUES ($1,$2,$3,$4,$5)",
-      [randomUUID(), row.name, row.email, row.role, passwordHash(password)],
-    );
+    const existing = (
+      await tx.query(
+        "SELECT * FROM users WHERE lower(email)=lower($1) FOR UPDATE",
+        [row.email],
+      )
+    ).rows[0];
+    if (existing) {
+      if (
+        existing.password_hash ||
+        !existing.active ||
+        existing.role !== row.role
+      )
+        throw new HttpError(
+          409,
+          "This account cannot be activated with this invitation.",
+        );
+      await tx.query("UPDATE users SET password_hash=$2 WHERE id=$1", [
+        existing.id,
+        passwordHash(password),
+      ]);
+    } else {
+      // Invitations issued before owner reservation was introduced remain valid.
+      await tx.query(
+        "INSERT INTO users(id,name,email,role,password_hash) VALUES ($1,$2,$3,$4,$5)",
+        [randomUUID(), row.name, row.email, row.role, passwordHash(password)],
+      );
+    }
     await tx.query("UPDATE invitations SET accepted_at=now() WHERE id=$1", [
       row.id,
     ]);
