@@ -784,6 +784,64 @@ test("Stripe backfill reads all pages, counts proven cash only, preserves credit
       ).rows[0].classification,
       "review",
     );
+    const optimized = {
+      ...fixture,
+      invoices: {
+        list: async function* () {
+          for await (const i of fixture.invoices.list({
+            customer: "cus_fixture",
+          })) {
+            const lines = [];
+            for await (const line of fixture.invoices.listLineItems())
+              lines.push(line);
+            yield {
+              ...(i as typeof invoice),
+              lines: { data: lines, has_more: false },
+            };
+          }
+        },
+        listLineItems: () => {
+          throw new Error("Complete embedded lines must not be fetched again");
+        },
+      },
+      paymentIntents: {
+        retrieve: async (id: string) => ({
+          latest_charge: {
+            ...(await fixture.charges.retrieve(
+              id === "pi_failed" ? "ch_failed" : "ch_fixture",
+            )),
+            amount_refunded: 0,
+            disputed: false,
+          },
+        }),
+      },
+      charges: {
+        retrieve: async () => {
+          throw new Error("Expanded charge must not be fetched again");
+        },
+      },
+      refunds: {
+        list: () => {
+          throw new Error("A charge with zero refunds must not fetch refunds");
+        },
+      },
+      disputes: {
+        list: () => {
+          throw new Error("A charge with no dispute must not fetch disputes");
+        },
+      },
+    };
+    await syncStripeRevenue(optimized as unknown as typeof source);
+    assert.equal(
+      (await reports.revenueReport("2026-10", owner)).totals.collected,
+      40000,
+    );
+    assert.equal((await reports.revenueReport("2026-11", owner)).totals.net, 0);
+    await syncStripeRevenue(source);
+    assert.equal(
+      (await reports.revenueReport("2026-11", owner)).totals.net,
+      -5000,
+    );
     process.env.REVENUE_STRIPE_ACCOUNT_ID = "acct_wrong";
     await assert.rejects(syncStripeRevenue(source), /account mismatch/);
     assert.equal(

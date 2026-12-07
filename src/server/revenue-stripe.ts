@@ -110,10 +110,13 @@ async function invoiceEvidence(stripe: Stripe, invoice: Stripe.Invoice) {
   if (invoice.livemode !== (process.env.REVENUE_STRIPE_LIVEMODE !== "false"))
     throw new Error("Stripe mode does not match configured revenue mode");
   const lines: Stripe.InvoiceLineItem[] = [];
-  for await (const line of stripe.invoices.listLineItems(invoice.id, {
-    limit: 100,
-  }))
-    lines.push(line);
+  if (invoice.lines && !invoice.lines.has_more)
+    lines.push(...invoice.lines.data);
+  else
+    for await (const line of stripe.invoices.listLineItems(invoice.id, {
+      limit: 100,
+    }))
+      lines.push(line);
   const classification = invoiceClassification(invoice, lines);
   const evidence: Omit<EntryInput, "invoiceId">[] = [];
   const notes: Stripe.CreditNote[] = [];
@@ -161,14 +164,25 @@ async function invoiceEvidence(stripe: Stripe, invoice: Stripe.Invoice) {
     }
     let chargeId = objectId(payment.payment.charge),
       intentId = objectId(payment.payment.payment_intent);
+    let expandedCharge: Stripe.Charge | null = null;
     if (intentId) {
-      const intent = await stripe.paymentIntents.retrieve(intentId);
+      const intent = await stripe.paymentIntents.retrieve(intentId, {
+        expand: ["latest_charge.balance_transaction"],
+      });
       chargeId = objectId(intent.latest_charge);
+      if (
+        typeof intent.latest_charge === "object" &&
+        intent.latest_charge &&
+        typeof intent.latest_charge.balance_transaction === "object"
+      )
+        expandedCharge = intent.latest_charge;
     }
     if (!chargeId) continue;
-    const charge = await stripe.charges.retrieve(chargeId, {
-      expand: ["balance_transaction"],
-    });
+    const charge =
+      expandedCharge ||
+      (await stripe.charges.retrieve(chargeId, {
+        expand: ["balance_transaction"],
+      }));
     const balance =
       typeof charge.balance_transaction === "object"
         ? charge.balance_transaction
@@ -211,47 +225,50 @@ async function invoiceEvidence(stripe: Stripe, invoice: Stripe.Invoice) {
     else shared.push({ id: payment.id, amount });
     const share = (value: number) =>
       apportioned(value, shared, charge.amount_captured).get(payment.id) || 0;
-    for await (const refund of stripe.refunds.list({
-      charge: charge.id,
-      limit: 100,
-    })) {
-      const rb = objectId(refund.balance_transaction)
-        ? await stripe.balanceTransactions.retrieve(
-            objectId(refund.balance_transaction)!,
-          )
-        : null;
-      evidence.push({
-        provider: "stripe",
-        externalId: `${refund.id}:${payment.id}`,
-        kind: "refund",
-        amount: share(refund.amount),
-        occurredAt: instant(rb?.created || refund.created),
-        status:
-          refund.status === "succeeded"
-            ? "confirmed"
-            : ["failed", "canceled"].includes(refund.status || "")
-              ? "failed"
-              : "pending",
-        paymentReference: charge.id,
-        sourceReference: refund.id,
-      });
-    }
-    for await (const dispute of stripe.disputes.list({
-      charge: charge.id,
-      limit: 100,
-    })) {
-      for (const balanceTransaction of dispute.balance_transactions)
+    // Zero means Stripe has no refunds; an absent field still takes the full path.
+    if (charge.amount_refunded !== 0)
+      for await (const refund of stripe.refunds.list({
+        charge: charge.id,
+        limit: 100,
+      })) {
+        const rb = objectId(refund.balance_transaction)
+          ? await stripe.balanceTransactions.retrieve(
+              objectId(refund.balance_transaction)!,
+            )
+          : null;
         evidence.push({
           provider: "stripe",
-          externalId: `${balanceTransaction.id}:${payment.id}`,
-          kind: balanceTransaction.amount < 0 ? "dispute" : "recovery",
-          amount: share(Math.abs(balanceTransaction.amount)),
-          occurredAt: instant(balanceTransaction.created),
-          status: "confirmed",
+          externalId: `${refund.id}:${payment.id}`,
+          kind: "refund",
+          amount: share(refund.amount),
+          occurredAt: instant(rb?.created || refund.created),
+          status:
+            refund.status === "succeeded"
+              ? "confirmed"
+              : ["failed", "canceled"].includes(refund.status || "")
+                ? "failed"
+                : "pending",
           paymentReference: charge.id,
-          sourceReference: dispute.id,
+          sourceReference: refund.id,
         });
-    }
+      }
+    if (charge.disputed !== false)
+      for await (const dispute of stripe.disputes.list({
+        charge: charge.id,
+        limit: 100,
+      })) {
+        for (const balanceTransaction of dispute.balance_transactions)
+          evidence.push({
+            provider: "stripe",
+            externalId: `${balanceTransaction.id}:${payment.id}`,
+            kind: balanceTransaction.amount < 0 ? "dispute" : "recovery",
+            amount: share(Math.abs(balanceTransaction.amount)),
+            occurredAt: instant(balanceTransaction.created),
+            status: "confirmed",
+            paymentReference: charge.id,
+            sourceReference: dispute.id,
+          });
+      }
   }
   if (
     invoice.amount_paid > 0 &&
@@ -384,7 +401,7 @@ export async function syncStripeRevenue(
     };
     for await (const invoice of linkedInvoices()) {
       batch.push(invoice);
-      if (batch.length === 4) await flush();
+      if (batch.length === 8) await flush();
     }
     if (batch.length) await flush();
     // Manual balance adjustments are credits too; credit-note balance entries are
