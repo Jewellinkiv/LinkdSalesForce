@@ -517,9 +517,16 @@ test("team reports contain no private plans or payouts; a salesperson cannot req
     "commission",
     "compensation",
     "first_month_bps",
-    "777",
   ])
     assert.equal(body.includes(word), false, word);
+  // Random UUIDs can contain "777"; only the numeric private rate is evidence
+  // of a leak. Inspect JSON values instead of matching digits inside IDs.
+  const hasPrivateRate = (value: unknown): boolean =>
+    value === 777 ||
+    (value !== null &&
+      typeof value === "object" &&
+      Object.values(value).some(hasPrivateRate));
+  assert.equal(hasPrivateRate(JSON.parse(body)), false);
   assert.equal(
     (await request(`revenue/report?month=2026-02&owner=${admin.id}`, sales))
       .status,
