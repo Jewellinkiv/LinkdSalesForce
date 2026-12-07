@@ -8,6 +8,7 @@ import { managementRoute } from "@/server/management-api";
 import { revenueRoute } from "@/server/revenue-api";
 import { compensationRoute } from "@/server/compensation";
 import { stripeRevenueWebhook } from "@/server/revenue-stripe";
+import { commandRevenue } from "@/server/command-revenue";
 import {
   inboundRoute,
   websiteWebhook,
@@ -52,6 +53,16 @@ async function handler(
 ) {
   try {
     const path = (await context.params).path.join("/");
+    if (
+      request.method === "POST" &&
+      path === "integrations/command-account-performance"
+    )
+      return await commandRevenue(request);
+    if (
+      process.env.ACCOUNT_PERFORMANCE_LOCATION === "command-centre" &&
+      (path.startsWith("revenue/") || path.startsWith("owner/"))
+    )
+      throw new HttpError(404, "Route not found.");
     if (request.method === "POST" && path === "webhooks/revenue-stripe")
       return await stripeRevenueWebhook(request);
     if (request.method === "POST" && path.startsWith("webhooks/twilio/"))

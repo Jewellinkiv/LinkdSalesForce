@@ -128,6 +128,23 @@ Billing management shows the newest 500 invoices/checks matching its search. Sea
 
 ## Owner-only workspace
 
+The production UI belongs to Linkd Admin's Command Center under
+`/command-centre/account-performance`. The existing ledger and Stripe refresh
+remain the financial source. The Admin BFF calls the POS authority, which verifies
+the employee's active platform identity and permissions before signing the exact
+operation for `/api/integrations/command-account-performance`. The bridge accepts
+only reporting and owner-record operations, expires signatures after one minute,
+and rejects reused nonces. No browser receives the shared signing key.
+
+Configure the same `LINKD_ACCOUNT_PERFORMANCE_SECRET` on the POS API and this
+service. `LINKD_ACCOUNT_PERFORMANCE_USERS` maps verified platform operator UUIDs
+to the ledger's existing team UUIDs. The private owner must match both
+`FINANCE_OWNER_PLATFORM_OPERATOR_ID` and `FINANCE_OWNER_USER_ID`, and retain POS
+billing-management access. Other active platform members can use generic reports;
+unmapped members have no billing-management access. Setting
+`ACCOUNT_PERFORMANCE_LOCATION=command-centre` removes the Salesforce navigation
+entry and rejects its old report APIs and owner page. It does not delete history.
+
 `/owner/compensation` and `/api/owner/*` require the exact existing administrator UUID in `FINANCE_OWNER_USER_ID`. Other admins are denied as well. Unset configuration disables private access. Rates, bonus amounts, calculations, finalized statements, adjustments and recorded payouts are never returned by the shared workspace, payment report or billing-management APIs. Do not put employee-specific compensation in CRM notes or import evidence.
 
 The owner configures private, effective-dated plans. Sales calculations distinguish the first service month from subsequent months; a delayed first payment retains its original service-month treatment. Refunds reverse the rate associated with the original service period. Annual/multi-period receipts remain held until a supported monthly source allocation is available; automatic amortization is not implemented. Do not shorten an annual invoice’s service period to bypass this check. Operations plans award a fixed configured amount only when company-wide net recurring cash increases over the previous month. Missing bonus amounts stay unset and block finalization.
