@@ -102,6 +102,60 @@ export function invoiceClassification(
   };
 }
 
+async function chargeAdjustments(
+  stripe: Stripe,
+  charge: Stripe.Charge,
+  share: (amount: number) => number,
+  suffix: string,
+) {
+  const evidence: Omit<EntryInput, "invoiceId">[] = [];
+  // Zero means Stripe has no refunds; an absent field still takes the full path.
+  if (charge.amount_refunded !== 0)
+    for await (const refund of stripe.refunds.list({
+      charge: charge.id,
+      limit: 100,
+    })) {
+      const rb = objectId(refund.balance_transaction)
+        ? await stripe.balanceTransactions.retrieve(
+            objectId(refund.balance_transaction)!,
+          )
+        : null;
+      evidence.push({
+        provider: "stripe",
+        externalId: `${refund.id}:${suffix}`,
+        kind: "refund",
+        amount: share(refund.amount),
+        occurredAt: instant(rb?.created || refund.created),
+        status:
+          refund.status === "succeeded"
+            ? "confirmed"
+            : ["failed", "canceled"].includes(refund.status || "")
+              ? "failed"
+              : "pending",
+        paymentReference: charge.id,
+        sourceReference: refund.id,
+      });
+    }
+  if (charge.disputed !== false)
+    for await (const dispute of stripe.disputes.list({
+      charge: charge.id,
+      limit: 100,
+    })) {
+      for (const balanceTransaction of dispute.balance_transactions)
+        evidence.push({
+          provider: "stripe",
+          externalId: `${balanceTransaction.id}:${suffix}`,
+          kind: balanceTransaction.amount < 0 ? "dispute" : "recovery",
+          amount: share(Math.abs(balanceTransaction.amount)),
+          occurredAt: instant(balanceTransaction.created),
+          status: "confirmed",
+          paymentReference: charge.id,
+          sourceReference: dispute.id,
+        });
+    }
+  return evidence;
+}
+
 async function invoiceEvidence(stripe: Stripe, invoice: Stripe.Invoice) {
   if (invoice.currency !== "usd")
     throw new Error(
@@ -225,50 +279,9 @@ async function invoiceEvidence(stripe: Stripe, invoice: Stripe.Invoice) {
     else shared.push({ id: payment.id, amount });
     const share = (value: number) =>
       apportioned(value, shared, charge.amount_captured).get(payment.id) || 0;
-    // Zero means Stripe has no refunds; an absent field still takes the full path.
-    if (charge.amount_refunded !== 0)
-      for await (const refund of stripe.refunds.list({
-        charge: charge.id,
-        limit: 100,
-      })) {
-        const rb = objectId(refund.balance_transaction)
-          ? await stripe.balanceTransactions.retrieve(
-              objectId(refund.balance_transaction)!,
-            )
-          : null;
-        evidence.push({
-          provider: "stripe",
-          externalId: `${refund.id}:${payment.id}`,
-          kind: "refund",
-          amount: share(refund.amount),
-          occurredAt: instant(rb?.created || refund.created),
-          status:
-            refund.status === "succeeded"
-              ? "confirmed"
-              : ["failed", "canceled"].includes(refund.status || "")
-                ? "failed"
-                : "pending",
-          paymentReference: charge.id,
-          sourceReference: refund.id,
-        });
-      }
-    if (charge.disputed !== false)
-      for await (const dispute of stripe.disputes.list({
-        charge: charge.id,
-        limit: 100,
-      })) {
-        for (const balanceTransaction of dispute.balance_transactions)
-          evidence.push({
-            provider: "stripe",
-            externalId: `${balanceTransaction.id}:${payment.id}`,
-            kind: balanceTransaction.amount < 0 ? "dispute" : "recovery",
-            amount: share(Math.abs(balanceTransaction.amount)),
-            occurredAt: instant(balanceTransaction.created),
-            status: "confirmed",
-            paymentReference: charge.id,
-            sourceReference: dispute.id,
-          });
-      }
+    evidence.push(
+      ...(await chargeAdjustments(stripe, charge, share, payment.id)),
+    );
   }
   if (
     invoice.amount_paid > 0 &&
@@ -404,6 +417,7 @@ export async function syncStripeRevenue(
       if (batch.length === 8) await flush();
     }
     if (batch.length) await flush();
+    await syncStandaloneStripeReceipts(stripe, [...customers], onProgress);
     // Manual balance adjustments are credits too; credit-note balance entries are
     // excluded here because the credit note itself is already recorded above.
     for (const customer of customers)
@@ -495,4 +509,124 @@ export async function stripeRevenueWebhook(request: Request) {
     }
   });
   return Response.json({ received: true });
+}
+
+// Captured money can exist without an invoice (setup, catch-up, or standalone
+// subscription payments). Keep it as a receipt, never invent an invoice/sale.
+export async function syncStandaloneStripeReceipts(
+  stripe: Stripe,
+  customers: string[],
+  onProgress?: () => void,
+) {
+  const allocated = new Map<string, { id: string; amount: number }[]>();
+  for (const row of (
+    await db.query(
+      "SELECT payment_reference,external_id,amount_cents FROM revenue_entries WHERE provider='stripe' AND invoice_id IS NOT NULL AND kind='payment' AND status='confirmed'",
+    )
+  ).rows) {
+    const list = allocated.get(row.payment_reference) || [];
+    list.push({ id: row.external_id, amount: row.amount_cents });
+    allocated.set(row.payment_reference, list);
+  }
+  const known = new Set(
+    (await db.query("SELECT charge_id FROM revenue_stripe_receipts")).rows.map(
+      (r) => r.charge_id,
+    ),
+  );
+  for (const customer of customers)
+    for await (const charge of stripe.charges.list({
+      customer,
+      limit: 100,
+      expand: ["data.balance_transaction"],
+    })) {
+      onProgress?.();
+      if (objectId(charge.customer) !== customer)
+        throw new Error("Unexpected charge customer");
+      const balance =
+        typeof charge.balance_transaction === "object"
+          ? charge.balance_transaction
+          : null;
+      if (
+        !charge.paid ||
+        !charge.captured ||
+        charge.status !== "succeeded" ||
+        !balance ||
+        !charge.amount_captured
+      ) {
+        if (known.has(charge.id))
+          throw new Error(
+            "Previously confirmed receipt needs source reconciliation",
+          );
+        continue;
+      }
+      let shares = allocated.get(charge.id) || [];
+      let applied = shares.reduce((s, p) => s + p.amount, 0);
+      if (applied === charge.amount_captured && !known.has(charge.id)) continue;
+      const intent = objectId(charge.payment_intent);
+      if (intent) {
+        const sourceShares = [];
+        for await (const p of stripe.invoicePayments.list({
+          payment: { type: "payment_intent", payment_intent: intent },
+          status: "paid",
+          limit: 100,
+        }))
+          sourceShares.push({ id: p.id, amount: p.amount_paid || 0 });
+        if (sourceShares.reduce((s, p) => s + p.amount, 0) !== applied)
+          throw new Error("Charge allocations do not match imported invoices");
+        shares = sourceShares;
+      }
+      if (applied > charge.amount_captured)
+        throw new Error("Invoice allocations exceed captured receipt");
+      if (
+        charge.currency !== "usd" ||
+        charge.livemode !== (process.env.REVENUE_STRIPE_LIVEMODE !== "false")
+      )
+        throw new Error("Unexpected receipt currency or mode");
+      const remaining = charge.amount_captured - applied;
+      const share = (amount: number) =>
+        apportioned(amount, shares, charge.amount_captured).get(
+          "~unallocated",
+        ) || 0;
+      const adjustments = remaining
+        ? await chargeAdjustments(
+            stripe,
+            charge,
+            share,
+            `${charge.id}:unallocated`,
+          )
+        : [];
+      await transaction(async (tx) => {
+        await tx.query(
+          `INSERT INTO revenue_stripe_receipts(charge_id,customer_id,currency,captured_cents,unallocated_cents,occurred_at,reference) VALUES($1,$2,'usd',$3,$4,$5,$6)
+      ON CONFLICT(charge_id) DO UPDATE SET captured_cents=$3,unallocated_cents=$4,occurred_at=$5,reference=$6,recurring_cents=LEAST(revenue_stripe_receipts.recurring_cents,$4),updated_at=now()`,
+          [
+            charge.id,
+            customer,
+            charge.amount_captured,
+            remaining,
+            instant(balance.created),
+            charge.description || charge.id,
+          ],
+        );
+        await tx.query(
+          "UPDATE revenue_entries SET status='void' WHERE stripe_receipt_id=$1",
+          [charge.id],
+        );
+        if (remaining) {
+          await putEntry(tx, {
+            provider: "stripe",
+            externalId: `${charge.id}:unallocated`,
+            stripeReceiptId: charge.id,
+            kind: "payment",
+            amount: remaining,
+            occurredAt: instant(balance.created),
+            status: "confirmed",
+            paymentReference: charge.id,
+            sourceReference: charge.id,
+          });
+          for (const entry of adjustments)
+            await putEntry(tx, { ...entry, stripeReceiptId: charge.id });
+        }
+      });
+    }
 }

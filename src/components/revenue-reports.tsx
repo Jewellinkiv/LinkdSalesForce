@@ -548,6 +548,11 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
                     <dd>{dollars(report.reconciliation.unallocatedChecks)}</dd>
                     <dt>RJO remittances / checks awaiting confirmation</dt>
                     <dd>{dollars(report.reconciliation.pendingChecks)}</dd>
+                    <dt>Standalone receipts needing classification</dt>
+                    <dd>
+                      {report.reconciliation.receiptReviewCount} ·{" "}
+                      {dollars(report.reconciliation.receiptReviewAmount)}
+                    </dd>
                     <dt>Last Stripe sync</dt>
                     <dd>
                       {report.reconciliation.lastSync

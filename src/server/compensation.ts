@@ -166,6 +166,10 @@ export async function compensationPreview(
     );
   if (report.reconciliation.unallocatedChecks)
     warnings.push("Allocate all outstanding RJO check amounts.");
+  if (report.reconciliation.receiptReviewCount)
+    warnings.push(
+      "Classify standalone Stripe receipts before finalizing recurring cash.",
+    );
   if (report.reconciliation.pendingChecks)
     warnings.push("Verify outstanding RJO remittances and check clearing.");
   if (report.reconciliation.unverifiedAccounts)

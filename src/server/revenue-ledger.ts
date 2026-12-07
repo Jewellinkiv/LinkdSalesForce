@@ -436,7 +436,8 @@ export async function allocateCheck(
 export type EntryInput = {
   provider: "stripe" | "rjo";
   externalId: string;
-  invoiceId: string;
+  invoiceId?: string | null;
+  stripeReceiptId?: string | null;
   kind:
     | "payment"
     | "refund"
@@ -454,19 +455,20 @@ export async function putEntry(tx: Connection, e: EntryInput) {
   if (!Number.isSafeInteger(e.amount) || e.amount < 0 || e.amount > 1000000000)
     throw new Error("Invalid source amount");
   await tx.query(
-    `INSERT INTO revenue_entries(id,provider,external_id,invoice_id,kind,amount_cents,occurred_at,status,payment_reference,source_reference) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
-    ON CONFLICT(provider,external_id) DO UPDATE SET amount_cents=$6,occurred_at=$7,status=$8,source_reference=$10 WHERE revenue_entries.invoice_id=$4 AND revenue_entries.kind=$5`,
+    `INSERT INTO revenue_entries(id,provider,external_id,invoice_id,kind,amount_cents,occurred_at,status,payment_reference,source_reference,stripe_receipt_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    ON CONFLICT(provider,external_id) DO UPDATE SET amount_cents=$6,occurred_at=$7,status=$8,source_reference=$10 WHERE revenue_entries.invoice_id IS NOT DISTINCT FROM $4::uuid AND revenue_entries.stripe_receipt_id IS NOT DISTINCT FROM $11::text AND revenue_entries.kind=$5`,
     [
       randomUUID(),
       e.provider,
       e.externalId,
-      e.invoiceId,
+      e.invoiceId || null,
       e.kind,
       e.amount,
       e.occurredAt,
       e.status,
       e.paymentReference,
       e.sourceReference,
+      e.stripeReceiptId || null,
     ],
   );
 }
@@ -607,7 +609,7 @@ export async function importHistory(
 export const invoiceBalanceSql = `CASE WHEN i.provider='stripe' THEN GREATEST(0,i.remaining_cents-COALESCE((SELECT sum(CASE WHEN e.kind IN ('payment','recovery') THEN e.amount_cents ELSE -e.amount_cents END) FROM revenue_entries e WHERE e.invoice_id=i.id AND e.provider='rjo' AND e.status='confirmed' AND e.kind IN ('payment','refund','dispute','recovery')),0))::int ELSE i.remaining_cents END`;
 
 export async function billingManagement(search = "") {
-  const [accounts, links, invoices, checks, runs, remittances] =
+  const [accounts, links, invoices, checks, runs, remittances, receipts] =
     await Promise.all([
       db.query(
         `SELECT c.id,c.name,c.owner_id,a.seller_id,a.shared_seller_ids,a.manager_id,a.sold_on::text,a.first_service_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified,COALESCE(a.evidence,'') evidence FROM companies c LEFT JOIN revenue_accounts a ON a.company_id=c.id ORDER BY c.name`,
@@ -627,6 +629,9 @@ export async function billingManagement(search = "") {
       db.query(
         "SELECT *,received_on::text FROM revenue_remittances ORDER BY month DESC",
       ),
+      db.query(
+        "SELECT r.*,r.service_start::text,r.service_end::text,c.name company_name FROM revenue_stripe_receipts r LEFT JOIN revenue_links l ON l.provider='stripe' AND l.external_id=r.customer_id LEFT JOIN companies c ON c.id=l.company_id WHERE r.unallocated_cents>0 ORDER BY r.occurred_at DESC LIMIT 500",
+      ),
     ]);
   return {
     accounts: accounts.rows,
@@ -635,6 +640,7 @@ export async function billingManagement(search = "") {
     checks: checks.rows,
     runs: runs.rows,
     remittances: remittances.rows,
+    receipts: receipts.rows,
     stripeConfigured: Boolean(
       process.env.REVENUE_STRIPE_SECRET_KEY &&
       process.env.REVENUE_STRIPE_ACCOUNT_ID,

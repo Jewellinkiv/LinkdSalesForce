@@ -707,6 +707,7 @@ test("Stripe backfill reads all pages, counts proven cash only, preserves credit
       }),
     },
     charges: {
+      list: () => each([]),
       retrieve: async (id: string) => ({
         id,
         amount_captured: id === "ch_failed" ? 0 : 40000,
@@ -816,6 +817,7 @@ test("Stripe backfill reads all pages, counts proven cash only, preserves credit
         }),
       },
       charges: {
+        list: fixture.charges.list,
         retrieve: async () => {
           throw new Error("Expanded charge must not be fetched again");
         },
@@ -1193,4 +1195,133 @@ test("RJO checks can settle linked Stripe invoices without duplicating billing o
     ).rows[0].remaining_cents,
     10000,
   );
+});
+
+test("standalone Stripe money counts as cash without invented billing and deduplicates after invoice allocation", async () => {
+  const { syncStandaloneStripeReceipts } =
+    await import("../src/server/revenue-stripe");
+  const each = async function* (items: unknown[]) {
+    yield* items;
+  };
+  const at = Date.parse("2026-09-05T12:00:00Z") / 1000;
+  const charge = {
+    id: "ch_standalone",
+    customer: "cus_standalone",
+    currency: "usd",
+    livemode: false,
+    paid: true,
+    captured: true,
+    status: "succeeded",
+    amount_captured: 50000,
+    amount_refunded: 10000,
+    disputed: false,
+    created: at,
+    balance_transaction: { created: at },
+    payment_intent: "pi_standalone",
+    description: "Setup receipt",
+  };
+  let allocated = false;
+  const source = {
+    charges: { list: () => each([charge]) },
+    invoicePayments: {
+      list: () =>
+        each(allocated ? [{ id: "ip_standalone", amount_paid: 50000 }] : []),
+    },
+    refunds: {
+      list: () =>
+        each([
+          {
+            id: "re_standalone",
+            amount: 10000,
+            status: "succeeded",
+            created: at + 86400,
+            balance_transaction: null,
+          },
+        ]),
+    },
+    disputes: { list: () => each([]) },
+  } as unknown as Parameters<typeof syncStandaloneStripeReceipts>[0];
+  process.env.REVENUE_STRIPE_LIVEMODE = "false";
+  await transaction((tx) =>
+    ledger.saveLink(
+      tx,
+      { provider: "stripe", externalId: "cus_standalone", companyId: company },
+      owner,
+    ),
+  );
+  const before = await reports.revenueReport("2026-09", owner);
+  await syncStandaloneStripeReceipts(source, ["cus_standalone"]);
+  await syncStandaloneStripeReceipts(source, ["cus_standalone"]);
+  const receipt = await reports.revenueReport("2026-09", owner);
+  assert.equal(receipt.totals.collected - before.totals.collected, 50000);
+  assert.equal(receipt.totals.net - before.totals.net, 40000);
+  assert.equal(receipt.totals.recurring - before.totals.recurring, 0);
+  assert.equal(receipt.totals.billed, before.totals.billed);
+  assert.equal(receipt.totals.payments - before.totals.payments, 1);
+  assert.equal(receipt.reconciliation.receiptReviewCount, 1);
+  const review = {
+    id: "ch_standalone",
+    classification: "recurring",
+    recurringCents: 50000,
+    serviceStart: "2026-09-01",
+    serviceEnd: "2026-10-01",
+    reason: "Verified monthly service agreement",
+  };
+  assert.equal(
+    (await request("revenue/receipt-review", sales, review)).status,
+    403,
+  );
+  assert.equal(
+    (
+      await request("revenue/receipt-review", owner, {
+        ...review,
+        recurringCents: 60000,
+      })
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await request("revenue/receipt-review", owner, review)).status,
+    200,
+  );
+  assert.equal(
+    (await reports.revenueReport("2026-09", owner)).totals.recurring -
+      before.totals.recurring,
+    40000,
+  );
+  const invoice = randomUUID();
+  await db.query(
+    "INSERT INTO revenue_invoices(id,provider,external_id,customer_id,currency,issued_at,service_start,service_end,total_cents,remaining_cents,recurring_cents,classification,status,reference) VALUES($1,'stripe','in_standalone','cus_standalone','usd','2026-09-01T12:00:00Z','2026-09-01','2026-10-01',50000,0,50000,'recurring','paid','Later invoice allocation')",
+    [invoice],
+  );
+  for (const e of [
+    {
+      externalId: "ip_standalone",
+      kind: "payment" as const,
+      amount: 50000,
+      occurredAt: new Date(at * 1000).toISOString(),
+      sourceReference: "ch_standalone",
+    },
+    {
+      externalId: "re_standalone:ip_standalone",
+      kind: "refund" as const,
+      amount: 10000,
+      occurredAt: new Date((at + 86400) * 1000).toISOString(),
+      sourceReference: "re_standalone",
+    },
+  ])
+    await ledger.putEntry(db, {
+      ...e,
+      invoiceId: invoice,
+      provider: "stripe",
+      status: "confirmed",
+      paymentReference: "ch_standalone",
+    });
+  allocated = true;
+  await syncStandaloneStripeReceipts(source, ["cus_standalone"]);
+  const linked = await reports.revenueReport("2026-09", owner);
+  assert.equal(linked.totals.collected, receipt.totals.collected);
+  assert.equal(linked.totals.net, receipt.totals.net);
+  assert.equal(linked.totals.payments, receipt.totals.payments);
+  assert.equal(linked.reconciliation.receiptReviewCount, 0);
 });
