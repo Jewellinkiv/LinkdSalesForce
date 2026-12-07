@@ -123,6 +123,47 @@ const baseEntry: RevenueEntry = {
   active_until: null,
   verified: true,
 };
+test("private adjustment retries preserve one record and reject changed reuse", async () => {
+  const input = {
+    requestId: randomUUID(),
+    userId: admin.id,
+    month: "2026-08",
+    amountCents: 250,
+    reason: "Documented adjustment with durable retry identity",
+    sourceStatementId: null,
+  };
+  const saved = await Promise.all([
+    request("owner/adjustment", owner, input),
+    request("owner/adjustment", owner, input),
+  ]);
+  assert.deepEqual(
+    saved.map((r) => r.status),
+    [200, 200],
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT count(*)::integer count FROM private_compensation_adjustments WHERE id=$1",
+        [input.requestId],
+      )
+    ).rows[0].count,
+    1,
+  );
+  assert.equal(
+    (await request("owner/adjustment", owner, { ...input, amountCents: 500 }))
+      .status,
+    409,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT amount_cents FROM private_compensation_adjustments WHERE id=$1",
+        [input.requestId],
+      )
+    ).rows[0].amount_cents,
+    250,
+  );
+});
 test("credits and failed payments never become cash; month boundaries use Central time", () => {
   assert.equal(signedCash({ ...baseEntry, kind: "credit" }), 0);
   assert.equal(signedCash({ ...baseEntry, kind: "credit_adjustment" }), 0);

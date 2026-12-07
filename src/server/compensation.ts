@@ -376,6 +376,7 @@ export async function compensationRoute(
   } else if (path === "owner/adjustment") {
     const p = z
       .object({
+        requestId: z.uuid().optional(),
         userId: z.uuid(),
         month: monthInput,
         amountCents: z.number().int().min(-100000000).max(100000000),
@@ -386,6 +387,28 @@ export async function compensationRoute(
       .parse(body);
     await transaction(async (tx) => {
       await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [p.userId]);
+      const adjustmentId = p.requestId || randomUUID();
+      const prior = (
+        await tx.query(
+          "SELECT * FROM private_compensation_adjustments WHERE id=$1",
+          [adjustmentId],
+        )
+      ).rows[0];
+      if (prior) {
+        if (
+          prior.user_id !== p.userId ||
+          prior.month !== p.month ||
+          prior.amount_cents !== p.amountCents ||
+          prior.reason !== p.reason ||
+          prior.source_statement_id !== p.sourceStatementId ||
+          prior.created_by !== user.id
+        )
+          throw new HttpError(
+            409,
+            "This adjustment request was already saved with different values. Refresh before making another adjustment.",
+          );
+        return;
+      }
       if (
         (
           await tx.query(
@@ -411,7 +434,7 @@ export async function compensationRoute(
       await tx.query(
         "INSERT INTO private_compensation_adjustments(id,user_id,month,amount_cents,reason,source_statement_id,created_by) VALUES($1,$2,$3,$4,$5,$6,$7)",
         [
-          randomUUID(),
+          adjustmentId,
           p.userId,
           p.month,
           p.amountCents,
