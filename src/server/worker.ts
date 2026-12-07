@@ -7,10 +7,11 @@ import { db, transaction } from "./db";
 import { activity, canSend, enqueue } from "./domain";
 import { sendProviderMessage, twilioClient } from "./providers";
 import { isLive } from "./config";
+import { syncStripeRevenue } from "./revenue-stripe";
 
 // Outbound delivery is deliberately not retried after an ambiguous provider response.
 // A crash may happen after acceptance but before the provider ID is committed.
-export async function runOneJob() {
+export async function runOneJob(onProgress?: () => void) {
   const job = await transaction(async (tx) => {
     const row = (
       await tx.query(
@@ -26,7 +27,9 @@ export async function runOneJob() {
   });
   if (!job) return false;
   try {
-    if (job.kind === "staff_notification") {
+    if (job.kind === "revenue_stripe_sync") {
+      await syncStripeRevenue(undefined, onProgress);
+    } else if (job.kind === "staff_notification") {
       const notification = await transaction(async (tx) => {
         const n = (
           await tx.query(
@@ -339,17 +342,20 @@ export async function runOneJob() {
         "UPDATE notifications SET email_status='review' WHERE id=$1 AND email_status='sending'",
         [job.payload.notificationId],
       );
-    const retry = job.kind === "transcript_poll" && job.attempts < 12;
+    const retry =
+      (job.kind === "transcript_poll" && job.attempts < 12) ||
+      (job.kind === "revenue_stripe_sync" && job.attempts < 5);
     // Do not persist provider error payloads, which may contain credentials or contact data.
-    const message = ["welcome", "intake_nudge", "phase_email"].includes(
-      job.kind,
-    )
-      ? "Automation needs review. Check contact permission and provider configuration."
-      : ["send_message", "staff_notification"].includes(job.kind)
-        ? "Delivery could not be confirmed. Review the provider log before resending."
-        : job.kind === "transcribe"
-          ? "Transcription request needs provider reconciliation."
-          : "Transcript retrieval is not ready or failed.";
+    const message =
+      job.kind === "revenue_stripe_sync"
+        ? "Stripe revenue sync incomplete. Check the billing connection and retry."
+        : ["welcome", "intake_nudge", "phase_email"].includes(job.kind)
+          ? "Automation needs review. Check contact permission and provider configuration."
+          : ["send_message", "staff_notification"].includes(job.kind)
+            ? "Delivery could not be confirmed. Review the provider log before resending."
+            : job.kind === "transcribe"
+              ? "Transcription request needs provider reconciliation."
+              : "Transcript retrieval is not ready or failed.";
     await db.query(
       "UPDATE jobs SET status=$2,error=$3,run_at=now()+($4::int*interval '1 second') WHERE id=$1",
       [
@@ -368,6 +374,28 @@ export async function runOneJob() {
   return true;
 }
 export async function recoverStaleJobs() {
+  if (
+    process.env.REVENUE_STRIPE_AUTO_SYNC === "true" &&
+    process.env.REVENUE_STRIPE_SECRET_KEY &&
+    process.env.REVENUE_STRIPE_ACCOUNT_ID
+  ) {
+    await transaction(async (tx) => {
+      await tx.query("SELECT pg_advisory_xact_lock(17304570)");
+      if (
+        !(
+          await tx.query(
+            "SELECT 1 FROM jobs WHERE kind='revenue_stripe_sync' AND status IN ('pending','running')",
+          )
+        ).rowCount
+      )
+        await enqueue(
+          tx,
+          "revenue_stripe_sync",
+          {},
+          `revenue-stripe:daily:${new Date().toISOString().slice(0, 10)}`,
+        );
+    });
+  }
   await processCadences();
   await processSequences();
   await scheduleReminders();
@@ -376,7 +404,7 @@ export async function recoverStaleJobs() {
       "UPDATE messages SET status='review',error='Worker interrupted. Check provider before resending.' WHERE status='sending' AND updated_at<now()-interval '10 minutes'",
     );
     await tx.query(
-      "UPDATE jobs SET status=CASE WHEN kind='transcript_poll' THEN 'pending' ELSE 'review' END,error='Worker interrupted; provider reconciliation may be required.' WHERE status='running' AND locked_at<now()-interval '10 minutes'",
+      "UPDATE jobs SET status=CASE WHEN kind IN ('transcript_poll','revenue_stripe_sync') THEN 'pending' ELSE 'review' END,error='Worker interrupted; provider reconciliation may be required.' WHERE status='running' AND locked_at<now()-interval '10 minutes'",
     );
     await tx.query(
       "UPDATE notifications SET email_status='review' WHERE email_status='sending' AND id IN (SELECT (payload->>'notificationId')::uuid FROM jobs WHERE kind='staff_notification' AND status='review')",

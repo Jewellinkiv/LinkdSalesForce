@@ -34,7 +34,9 @@ async function run() {
   while (!stopping) {
     try {
       if (passes++ % 30 === 0) await recoverStaleJobs();
-      const worked = await runOneJob();
+      const worked = await runOneJob(() => {
+        lastHealthyPass = Date.now();
+      });
       lastHealthyPass = Date.now();
       if (worked) continue;
     } catch {

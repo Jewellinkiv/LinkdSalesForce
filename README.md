@@ -34,6 +34,7 @@ The [workflow release guide](docs/workflow-release.md) describes the new editing
 - SMS/email composition, templates, scheduled delivery, cancellation, incoming replies, and provider status callbacks.
 - Outbound browser calling through Twilio, optional recording, post-call transcripts, transcript search, and manual call outcomes/notes.
 - [Website intake and Calendly booking history](docs/inbound-and-bookings.md), per-brand routing, team alerts, account/store matching, manual meeting records, and outcomes.
+- [Account payment reports](docs/revenue-reporting.md) with Stripe payments/credits, RJO check allocation, verified historical ownership, and a separate owner-only compensation workspace.
 - Reporting with owner/month filters, matching details and exports, verified current account MRR, active customers/locations, pipeline/booked MRR, monthly closes, and onboarding MRR.
 - In-app staff notifications, optional automatic welcome/intake reminders, team invitations/access controls, and operator delivery reconciliation.
 - Password sessions, sales/onboarding/admin action roles, authenticated webhooks, durable jobs, duplicate-request protection, and suppression checks.
