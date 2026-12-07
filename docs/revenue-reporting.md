@@ -32,6 +32,34 @@ For the runtime image, use `node --import tsx scripts/revenue-sync.ts` with inje
 
 Optional signed webhook endpoint: `/api/webhooks/revenue-stripe`. Configure `REVENUE_STRIPE_WEBHOOK_SECRET` for that destination. Invoice, invoice-payment, credit-note, charge, refund and customer-update events queue a coalesced sync; duplicates do not create duplicate jobs. The endpoint rejects invalid signatures, Connect-account events and a mode mismatch. A daily scan remains useful for missed events. No customer charge, refund or credit is created by this integration.
 
+### Production refresh
+
+Production uses the dedicated Cloud Run job `sales-revenue-stripe-sync` in
+`linkd-v2-500003` / `us-central1`. Cloud Scheduler job
+`sales-revenue-stripe-daily` invokes it at 03:15 America/Chicago each day. The
+web and communications worker keep `REVENUE_STRIPE_AUTO_SYNC=false`; a full
+history scan runs separately from communications work. The signed Stripe
+webhook is optional and is not required for this scheduled refresh.
+
+The job uses the same immutable image as the web and worker, the dedicated
+Sales Force runtime service account, the existing private database connection,
+and Secret Manager references for the database and Stripe reader. Its timeout
+is two hours, with one retry. The database advisory lock prevents overlapping
+scans, and source identifiers make retries safe. Keep these settings and update
+the job image alongside future web/worker releases.
+
+To request a refresh through the configured scheduler:
+
+```sh
+gcloud scheduler jobs run sales-revenue-stripe-daily \
+  --project=linkd-v2-500003 --location=us-central1
+```
+
+Check the resulting Cloud Run execution and Billing records' last-sync status.
+A successful scheduler HTTP request only starts the job; it does not establish
+that the Stripe scan completed. Failed or interrupted scans retain committed
+source records and leave reports provisional until a successful retry.
+
 ## Historical import
 
 1. Match Stripe customer IDs and stable RJO customer references to existing Sales Force company UUIDs. Names are not used to silently guess a match.
