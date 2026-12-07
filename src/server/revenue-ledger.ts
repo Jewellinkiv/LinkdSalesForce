@@ -602,6 +602,10 @@ export async function importHistory(
   });
 }
 
+// Stripe keeps the authoritative source balance. Locally confirmed RJO cash
+// also settles the bill in reports without overwriting that imported evidence.
+export const invoiceBalanceSql = `CASE WHEN i.provider='stripe' THEN GREATEST(0,i.remaining_cents-COALESCE((SELECT sum(CASE WHEN e.kind IN ('payment','recovery') THEN e.amount_cents ELSE -e.amount_cents END) FROM revenue_entries e WHERE e.invoice_id=i.id AND e.provider='rjo' AND e.status='confirmed' AND e.kind IN ('payment','refund','dispute','recovery')),0))::int ELSE i.remaining_cents END`;
+
 export async function billingManagement(search = "") {
   const [accounts, links, invoices, checks, runs, remittances] =
     await Promise.all([
@@ -610,7 +614,7 @@ export async function billingManagement(search = "") {
       ),
       db.query("SELECT * FROM revenue_links ORDER BY provider,external_id"),
       db.query(
-        `SELECT i.*,i.issued_at::text,i.service_start::text,i.service_end::text,l.company_id,c.name company_name,EXISTS(SELECT 1 FROM revenue_links r WHERE r.company_id=l.company_id AND r.provider='rjo') rjo_customer FROM revenue_invoices i LEFT JOIN revenue_links l ON l.provider=i.provider AND l.external_id=i.customer_id LEFT JOIN companies c ON c.id=l.company_id WHERE ($1='' OR i.external_id ILIKE $2 OR i.customer_id ILIKE $2 OR c.name ILIKE $2) ORDER BY i.issued_at DESC LIMIT 500`,
+        `SELECT i.*,${invoiceBalanceSql} remaining_cents,i.issued_at::text,i.service_start::text,i.service_end::text,l.company_id,c.name company_name,EXISTS(SELECT 1 FROM revenue_links r WHERE r.company_id=l.company_id AND r.provider='rjo') rjo_customer FROM revenue_invoices i LEFT JOIN revenue_links l ON l.provider=i.provider AND l.external_id=i.customer_id LEFT JOIN companies c ON c.id=l.company_id WHERE ($1='' OR i.external_id ILIKE $2 OR i.customer_id ILIKE $2 OR c.name ILIKE $2) ORDER BY i.issued_at DESC LIMIT 500`,
         [search, `%${search}%`],
       ),
       db.query(

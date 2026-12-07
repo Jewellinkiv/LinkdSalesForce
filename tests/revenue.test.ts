@@ -1084,7 +1084,7 @@ test("annual shared history and multiple members count each account and payment 
 test("RJO checks can settle linked Stripe invoices without duplicating billing or overwriting Stripe balances", async () => {
   const invoice = randomUUID();
   await db.query(
-    "INSERT INTO revenue_invoices(id,provider,external_id,customer_id,currency,issued_at,service_start,service_end,total_cents,remaining_cents,recurring_cents,classification,status,reference) VALUES($1,'stripe','in_rjo_check','cus_fixture','usd','2026-12-01T12:00:00Z','2026-12-01','2027-01-01',10000,0,10000,'recurring','paid','RJO-STRIPE')",
+    "INSERT INTO revenue_invoices(id,provider,external_id,customer_id,currency,issued_at,service_start,service_end,total_cents,remaining_cents,recurring_cents,classification,status,reference) VALUES($1,'stripe','in_rjo_check','cus_fixture','usd','2026-12-01T12:00:00Z','2026-12-01','2027-01-01',10000,10000,10000,'recurring','open','RJO-STRIPE')",
     [invoice],
   );
   const check = await transaction((tx) =>
@@ -1113,7 +1113,11 @@ test("RJO checks can settle linked Stripe invoices without duplicating billing o
         [invoice],
       )
     ).rows[0].remaining_cents,
-    0,
+    10000,
+  );
+  assert.equal(
+    (await reports.revenueReport("2026-12", owner)).totals.unpaid,
+    10000,
   );
   assert.equal(
     (await reports.revenueReport("2026-12", owner)).totals.collected,
@@ -1163,4 +1167,30 @@ test("RJO checks can settle linked Stripe invoices without duplicating billing o
   assert.equal(result.totals.payments, 1);
   assert.equal(result.reconciliation.pendingChecks, 0);
   assert.equal(result.totals.billed, 10000);
+  assert.equal(result.totals.unpaid, 0);
+  await transaction((tx) =>
+    ledger.updateCheck(
+      tx,
+      {
+        checkId: check,
+        depositedOn: "2026-12-02",
+        clearedOn: "2026-12-03",
+        returnedOn: "2026-12-04",
+      },
+      owner,
+    ),
+  );
+  assert.equal(
+    (await reports.revenueReport("2026-12", owner)).totals.unpaid,
+    10000,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT remaining_cents FROM revenue_invoices WHERE id=$1",
+        [invoice],
+      )
+    ).rows[0].remaining_cents,
+    10000,
+  );
 });
