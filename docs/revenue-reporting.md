@@ -139,8 +139,10 @@ and rejects reused nonces. No browser receives the shared signing key.
 Configure the same `LINKD_ACCOUNT_PERFORMANCE_SECRET` on the POS API and this
 service. `LINKD_ACCOUNT_PERFORMANCE_USERS` maps verified platform operator UUIDs
 to the ledger's existing team UUIDs. The private owner must match both
-`FINANCE_OWNER_PLATFORM_OPERATOR_ID` and `FINANCE_OWNER_USER_ID`, and retain POS
-billing-management access. Other active platform members can use generic reports;
+`FINANCE_OWNER_PLATFORM_OPERATOR_ID` and `FINANCE_OWNER_USER_ID`, and retain active
+platform access. Configure the same exact operator UUID on the POS API, where it
+grants management within this report without changing platform-wide permissions.
+Other active platform members can use generic reports;
 unmapped members have no billing-management access. Setting
 `ACCOUNT_PERFORMANCE_LOCATION=command-centre` removes the Salesforce navigation
 entry and rejects its old report APIs and owner page. It does not delete history.

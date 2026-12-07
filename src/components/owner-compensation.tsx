@@ -56,7 +56,8 @@ export function OwnerCompensation() {
     [error, setError] = useState(""),
     [message, setMessage] = useState(""),
     [busy, setBusy] = useState(false),
-    [revision, setRevision] = useState(0);
+    [revision, setRevision] = useState(0),
+    [adjustmentId, setAdjustmentId] = useState(() => crypto.randomUUID());
   useEffect(() => {
     let active = true;
     revenueApi("owner/plans")
@@ -96,8 +97,10 @@ export function OwnerCompensation() {
       await revenueApi(path, input);
       setRevision((v) => v + 1);
       setMessage("Saved to your private records.");
+      return true;
     } catch (e) {
       setError((e as Error).message);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -337,16 +340,18 @@ export function OwnerCompensation() {
             <summary>Adjustment or prior-month correction</summary>
             <form
               className="revenue-form revenue-detail"
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const f = new FormData(e.currentTarget);
-                save("owner/adjustment", {
+                const saved = await save("owner/adjustment", {
+                  requestId: adjustmentId,
                   userId,
                   month: value(f, "month"),
                   amountCents: Math.round(Number(f.get("amount")) * 100),
                   reason: value(f, "reason"),
                   sourceStatementId: preview.statement?.id || null,
                 });
+                if (saved) setAdjustmentId(crypto.randomUUID());
               }}
             >
               <label>
