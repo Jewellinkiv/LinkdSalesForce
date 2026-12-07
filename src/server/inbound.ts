@@ -7,6 +7,7 @@ import { boundedText } from "./webhooks";
 import { assertOwner, notify } from "./workflow-core";
 import { inboundBrands, brandNames, type InboundBrand } from "../lib/inbound";
 import type { User } from "../lib/types";
+import { commandLeadRoutingEnabled, queueCommandLead } from "./command-leads";
 
 const text = (max = 1000) => z.string().trim().max(max).default("");
 const brandSchema = z.enum(inboundBrands);
@@ -184,7 +185,7 @@ async function alertTeam(
       u.id,
       record.company_id,
       title,
-      `${record.name} · ${record.title}. ${record.brand === "linkd" ? "Open the Linkd lead pipeline: https://sales.linkd.com/?view=intake&pipeline=linkd" : "Open Intake & bookings to review."}`,
+      `${record.name} · ${record.title}. ${commandLeadRoutingEnabled() ? "Open Command Center leads: https://heatinup.linkd.com/command-centre/leads?pipeline=prospecting" : record.brand === "linkd" ? "Open the Linkd lead pipeline: https://sales.linkd.com/?view=intake&pipeline=linkd" : "Open Intake & bookings to review."}`,
       `inbound:${eventKey}:${u.id}`,
     );
 }
@@ -201,6 +202,7 @@ async function event(
     `INSERT INTO inbound_events(id,record_id,event_key,title,body,actor_id,occurred_at) VALUES($1,$2,$3,$4,$5,$6,COALESCE($7::timestamptz,now())) ON CONFLICT(event_key) DO NOTHING`,
     [randomUUID(), id, key, title, body, actor, at],
   );
+  await queueCommandLead(tx, id);
 }
 export async function receiveForm(
   brand: InboundBrand,
@@ -513,6 +515,7 @@ export async function calendlyWebhook(request: Request) {
         `UPDATE inbound_records SET status='rescheduled',details=jsonb_set(details,'{newInvitee}',to_jsonb($2::text)),updated_at=now(),version=version+1 WHERE provider='calendly' AND external_id=$1 AND status='scheduled'`,
         [p.old_invitee, p.uri],
       );
+    if (priorBooking) await queueCommandLead(tx, priorBooking.id);
     const newer = (
       await tx.query(
         `SELECT external_id FROM inbound_records WHERE provider='calendly' AND details->>'oldInvitee'=$1 LIMIT 1`,

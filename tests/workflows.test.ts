@@ -3376,3 +3376,76 @@ test("pending invitations reserve a routable owner and renew without changing id
     /already exists/,
   );
 });
+
+test("Command Center routing queues once and retries a failed intake without sending customer mail", async () => {
+  const inbound = await import("../src/server/inbound");
+  const originalFetch = globalThis.fetch;
+  process.env.COMMAND_LEAD_ROUTING = "true";
+  process.env.COMMAND_LEAD_INTAKE_SECRET = "fixture-intake-secret-".repeat(3);
+  process.env.COMMAND_LEAD_INTAKE_ORIGIN = "https://intake.example.test";
+  let calls = 0;
+  const sent: any[] = [];
+  globalThis.fetch = async (_url, init) => {
+    calls++;
+    sent.push(JSON.parse(String(init?.body)));
+    return calls === 1
+      ? new Response(null, { status: 503 })
+      : Response.json({ id: randomUUID(), duplicate: false });
+  };
+  try {
+    const payload = inbound.formInput.parse({
+      submissionId: randomUUID(),
+      form: "Demo request",
+      name: "Intake Person",
+      email: "intake-person@fixture.invalid",
+      company: "Intake Example",
+      message: "Please schedule a demo",
+    });
+    const result = await inbound.receiveForm("linkd", payload);
+    await inbound.receiveForm("linkd", payload);
+    const jobs = (
+      await db.query(
+        "SELECT * FROM jobs WHERE kind='command_lead_intake' AND payload->>'recordId'=$1",
+        [result.id],
+      )
+    ).rows;
+    assert.equal(jobs.length, 1);
+    // This isolated schema contains previous workflow fixtures. Put only this
+    // job at the front and keep retry time deterministic for this test.
+    await db.query("UPDATE jobs SET run_at='2000-01-01' WHERE id=$1", [
+      jobs[0].id,
+    ]);
+    await worker.runOneJob();
+    assert.equal(
+      (await db.query("SELECT status FROM jobs WHERE id=$1", [jobs[0].id]))
+        .rows[0].status,
+      "pending",
+    );
+    await db.query("UPDATE jobs SET run_at='2000-01-01' WHERE id=$1", [
+      jobs[0].id,
+    ]);
+    await worker.runOneJob();
+    assert.equal(
+      (await db.query("SELECT status FROM jobs WHERE id=$1", [jobs[0].id]))
+        .rows[0].status,
+      "completed",
+    );
+    assert.equal(calls, 2);
+    assert.equal(sent[0].externalId, sent[1].externalId);
+    assert.equal(sent[0].version, sent[1].version);
+    assert.equal(
+      (
+        await db.query(
+          "SELECT count(*)::int n FROM messages WHERE recipient=$1",
+          [payload.email],
+        )
+      ).rows[0].n,
+      0,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    delete process.env.COMMAND_LEAD_ROUTING;
+    delete process.env.COMMAND_LEAD_INTAKE_SECRET;
+    delete process.env.COMMAND_LEAD_INTAKE_ORIGIN;
+  }
+});

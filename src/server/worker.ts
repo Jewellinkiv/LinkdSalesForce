@@ -8,6 +8,11 @@ import { activity, canSend, enqueue } from "./domain";
 import { sendProviderMessage, twilioClient } from "./providers";
 import { isLive } from "./config";
 import { syncStripeRevenue } from "./revenue-stripe";
+import {
+  commandLeadRoutingEnabled,
+  deliverCommandLead,
+  queueCommandLead,
+} from "./command-leads";
 
 // Outbound delivery is deliberately not retried after an ambiguous provider response.
 // A crash may happen after acceptance but before the provider ID is committed.
@@ -27,7 +32,9 @@ export async function runOneJob(onProgress?: () => void) {
   });
   if (!job) return false;
   try {
-    if (job.kind === "revenue_stripe_sync") {
+    if (job.kind === "command_lead_intake") {
+      await deliverCommandLead(job.payload.recordId);
+    } else if (job.kind === "revenue_stripe_sync") {
       await syncStripeRevenue(undefined, onProgress);
     } else if (job.kind === "staff_notification") {
       const notification = await transaction(async (tx) => {
@@ -69,7 +76,11 @@ export async function runOneJob(onProgress?: () => void) {
           channel: "email",
           recipient: notification.email_recipient,
           subject: notification.title,
-          body: `${notification.body}\n\nOpen Linkd Sales Force: ${new URL("/?view=notifications", process.env.APP_URL || "http://localhost:3000")}`,
+          body: notification.body.includes(
+            "https://heatinup.linkd.com/command-centre/leads",
+          )
+            ? notification.body
+            : `${notification.body}\n\nOpen Linkd Sales Force: ${new URL("/?view=notifications", process.env.APP_URL || "http://localhost:3000")}`,
         });
         await db.query(
           "UPDATE notifications SET email_status=$2,email_provider_id=$3 WHERE id=$1",
@@ -344,18 +355,21 @@ export async function runOneJob(onProgress?: () => void) {
       );
     const retry =
       (job.kind === "transcript_poll" && job.attempts < 12) ||
-      (job.kind === "revenue_stripe_sync" && job.attempts < 5);
+      (job.kind === "revenue_stripe_sync" && job.attempts < 5) ||
+      job.kind === "command_lead_intake";
     // Do not persist provider error payloads, which may contain credentials or contact data.
     const message =
-      job.kind === "revenue_stripe_sync"
-        ? "Stripe revenue sync incomplete. Check the billing connection and retry."
-        : ["welcome", "intake_nudge", "phase_email"].includes(job.kind)
-          ? "Automation needs review. Check contact permission and provider configuration."
-          : ["send_message", "staff_notification"].includes(job.kind)
-            ? "Delivery could not be confirmed. Review the provider log before resending."
-            : job.kind === "transcribe"
-              ? "Transcription request needs provider reconciliation."
-              : "Transcript retrieval is not ready or failed.";
+      job.kind === "command_lead_intake"
+        ? "Command Center lead delivery pending; automatic retry is active."
+        : job.kind === "revenue_stripe_sync"
+          ? "Stripe revenue sync incomplete. Check the billing connection and retry."
+          : ["welcome", "intake_nudge", "phase_email"].includes(job.kind)
+            ? "Automation needs review. Check contact permission and provider configuration."
+            : ["send_message", "staff_notification"].includes(job.kind)
+              ? "Delivery could not be confirmed. Review the provider log before resending."
+              : job.kind === "transcribe"
+                ? "Transcription request needs provider reconciliation."
+                : "Transcript retrieval is not ready or failed.";
     await db.query(
       "UPDATE jobs SET status=$2,error=$3,run_at=now()+($4::int*interval '1 second') WHERE id=$1",
       [
@@ -374,6 +388,19 @@ export async function runOneJob(onProgress?: () => void) {
   return true;
 }
 export async function recoverStaleJobs() {
+  if (commandLeadRoutingEnabled()) {
+    // Repair missed enqueue after a deployment/configuration change. Source
+    // versions and destination receipts make catch-up and worker retries safe.
+    await transaction(async (tx) => {
+      const rows = (
+        await tx.query(`SELECT i.id FROM inbound_records i
+        WHERE i.review_status<>'archived' AND NOT EXISTS(SELECT FROM jobs j
+          WHERE j.dedupe_key='command-lead:'||i.id::text||':'||i.version::text)
+        ORDER BY i.created_at LIMIT 100`)
+      ).rows;
+      for (const row of rows) await queueCommandLead(tx, row.id);
+    });
+  }
   if (
     process.env.REVENUE_STRIPE_AUTO_SYNC === "true" &&
     process.env.REVENUE_STRIPE_SECRET_KEY &&
@@ -404,7 +431,7 @@ export async function recoverStaleJobs() {
       "UPDATE messages SET status='review',error='Worker interrupted. Check provider before resending.' WHERE status='sending' AND updated_at<now()-interval '10 minutes'",
     );
     await tx.query(
-      "UPDATE jobs SET status=CASE WHEN kind IN ('transcript_poll','revenue_stripe_sync') THEN 'pending' ELSE 'review' END,error='Worker interrupted; provider reconciliation may be required.' WHERE status='running' AND locked_at<now()-interval '10 minutes'",
+      "UPDATE jobs SET status=CASE WHEN kind IN ('transcript_poll','revenue_stripe_sync','command_lead_intake') THEN 'pending' ELSE 'review' END,error='Worker interrupted; provider reconciliation may be required.' WHERE status='running' AND locked_at<now()-interval '10 minutes'",
     );
     await tx.query(
       "UPDATE notifications SET email_status='review' WHERE email_status='sending' AND id IN (SELECT (payload->>'notificationId')::uuid FROM jobs WHERE kind='staff_notification' AND status='review')",
