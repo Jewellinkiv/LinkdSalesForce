@@ -1,7 +1,7 @@
 import { db, type Connection } from "./db";
 import { z } from "zod";
 import { HttpError } from "./auth";
-import { reportPeriodInput } from "./revenue-ledger";
+import { reportPeriodInput, invoiceBalanceSql } from "./revenue-ledger";
 import type { User } from "../lib/types";
 import {
   priorMonth,
@@ -82,7 +82,7 @@ export async function revenueReport(
       WHERE c.lifecycle IN ('active','paused','churned') OR a.company_id IS NOT NULL OR EXISTS(SELECT 1 FROM revenue_links WHERE company_id=c.id) ORDER BY c.name`),
       loadEntries(previousStart, end, connection),
       connection.query(
-        `SELECT i.id,l.company_id,i.provider,i.total_cents,i.remaining_cents,i.status FROM revenue_invoices i LEFT JOIN revenue_links l ON l.provider=i.provider AND l.external_id=i.customer_id
+        `SELECT i.id,l.company_id,i.provider,i.total_cents,${invoiceBalanceSql} remaining_cents,i.status FROM revenue_invoices i LEFT JOIN revenue_links l ON l.provider=i.provider AND l.external_id=i.customer_id
       WHERE i.issued_at >= ($1||'-01')::timestamp AT TIME ZONE 'America/Chicago' AND i.issued_at < (($2||'-01')::date+interval '1 month')::timestamp AT TIME ZONE 'America/Chicago'`,
         [start, end],
       ),
