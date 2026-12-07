@@ -76,7 +76,11 @@ export async function runOneJob(onProgress?: () => void) {
           channel: "email",
           recipient: notification.email_recipient,
           subject: notification.title,
-          body: `${notification.body}\n\nOpen Linkd Sales Force: ${new URL("/?view=notifications", process.env.APP_URL || "http://localhost:3000")}`,
+          body: notification.body.includes(
+            "https://heatinup.linkd.com/command-centre/leads",
+          )
+            ? notification.body
+            : `${notification.body}\n\nOpen Linkd Sales Force: ${new URL("/?view=notifications", process.env.APP_URL || "http://localhost:3000")}`,
         });
         await db.query(
           "UPDATE notifications SET email_status=$2,email_provider_id=$3 WHERE id=$1",
