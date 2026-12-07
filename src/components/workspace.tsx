@@ -71,6 +71,7 @@ import { Operations } from "./operations";
 import { Inbound, InboundHistory } from "./inbound";
 import { Retailers } from "./retailers";
 import { Reports } from "./reports";
+import { RevenueReports } from "./revenue-reports";
 import { stages, phases, packages } from "@/lib/types";
 
 const money = (cents: number) =>
@@ -118,6 +119,7 @@ const nav = [
   ["calls", "Calls & transcripts", Phone],
   ["onboarding", "Onboarding", ClipboardCheck],
   ["reports", "Reports", BarChart3],
+  ["performance", "Account performance", BarChart3],
   ["operations", "Team workflows", Rocket],
   ["notifications", "Notifications", BellRing],
   ["settings", "Settings", Settings],
@@ -134,6 +136,7 @@ const navTones: Record<View, string> = {
   calls: "green",
   onboarding: "teal",
   reports: "violet",
+  performance: "teal",
   operations: "teal",
   notifications: "amber",
   settings: "blue",
@@ -837,6 +840,8 @@ export default function Workspace() {
                       "A smooth handoff. A confident launch. A customer ready to grow.",
                     reports:
                       "Understand progress across sales and customer onboarding.",
+                    performance:
+                      "Accounts, payments received, and recurring revenue growth.",
                     settings:
                       "Your team, communication providers, and workspace configuration.",
                   }[view]
@@ -1765,6 +1770,7 @@ export default function Workspace() {
           {view === "reports" && (
             <Reports data={data} openCustomer={setSelectedId} />
           )}
+          {view === "performance" && <RevenueReports workspace={data} />}
 
           {view === "settings" && (
             <>

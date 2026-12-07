@@ -5,6 +5,9 @@ import {
   unsubscribe,
 } from "@/server/operations";
 import { managementRoute } from "@/server/management-api";
+import { revenueRoute } from "@/server/revenue-api";
+import { compensationRoute } from "@/server/compensation";
+import { stripeRevenueWebhook } from "@/server/revenue-stripe";
 import {
   inboundRoute,
   websiteWebhook,
@@ -49,6 +52,8 @@ async function handler(
 ) {
   try {
     const path = (await context.params).path.join("/");
+    if (request.method === "POST" && path === "webhooks/revenue-stripe")
+      return await stripeRevenueWebhook(request);
     if (request.method === "POST" && path.startsWith("webhooks/twilio/"))
       return await twilioWebhook(request, path.split("/")[2]);
     if (request.method === "POST" && path === "webhooks/postmark")
@@ -71,7 +76,8 @@ async function handler(
               request,
               path.startsWith("intake/")
                 ? 9000000
-                : path.startsWith("retailers/")
+                : path.startsWith("retailers/") ||
+                    path.startsWith("revenue/history-")
                   ? 4000000
                   : path === "operations/file"
                     ? 3000000
@@ -123,6 +129,10 @@ async function handler(
       return Response.json({ ok: true });
     }
     const user = await requireUser(request);
+    const revenue = await revenueRoute(path, request, body, user);
+    if (revenue) return revenue;
+    const compensation = await compensationRoute(path, request, body, user);
+    if (compensation) return compensation;
     const inbound = await inboundRoute(path, request, body, user);
     if (inbound) return inbound;
     const retailer = await retailerRoute(path, request, body, user);

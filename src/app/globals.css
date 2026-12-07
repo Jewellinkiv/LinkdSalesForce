@@ -3750,3 +3750,175 @@ main {
     font-size: 26px;
   }
 }
+
+/* Account payment reports and billing records. */
+.revenue-view {
+  display: grid;
+  gap: 20px;
+}
+.revenue-tabs,
+.revenue-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px;
+}
+.revenue-toolbar label,
+.revenue-form label,
+.revenue-record-group > label,
+.revenue-detail > label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+}
+.revenue-view input:not([type="checkbox"]),
+.revenue-view select,
+.revenue-view textarea {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: white;
+  color: var(--ink);
+}
+.revenue-view textarea {
+  min-height: 80px;
+  resize: vertical;
+}
+.revenue-view .button {
+  text-decoration: none;
+}
+.revenue-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.revenue-metrics .metric {
+  display: grid;
+  gap: 8px;
+  background: white;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+.revenue-metrics .metric strong {
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+}
+.revenue-metrics .metric small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.revenue-muted {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 5px;
+}
+.revenue-error {
+  color: #a52c42;
+}
+.revenue-reconciliation summary,
+.revenue-record-group summary {
+  cursor: pointer;
+  color: var(--muted);
+  padding: 10px 0;
+}
+.revenue-detail {
+  padding: 20px;
+}
+.revenue-detail dl {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 2fr;
+  gap: 12px 20px;
+}
+.revenue-detail dt {
+  color: var(--muted);
+}
+.revenue-detail dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.revenue-records {
+  display: grid;
+  gap: 15px;
+}
+.revenue-record-group {
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 18px;
+}
+.revenue-record-group > .revenue-detail {
+  padding: 10px 0 20px;
+}
+.revenue-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin: 16px 0;
+}
+.revenue-form button {
+  justify-self: start;
+  align-self: end;
+}
+.revenue-form .revenue-checkbox {
+  display: flex;
+  align-items: center;
+}
+.owner-workspace {
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 32px;
+}
+@media (max-width: 700px) {
+  .revenue-metrics,
+  .revenue-form,
+  .revenue-detail dl {
+    grid-template-columns: 1fr;
+  }
+  .revenue-toolbar label {
+    flex: 1 1 140px;
+  }
+  .owner-workspace {
+    padding: 18px;
+  }
+  .revenue-view td {
+    min-width: 105px;
+  }
+}
+
+.revenue-view .report-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.revenue-team-picker {
+  position: relative;
+  min-width: 170px;
+}
+.revenue-team-picker > summary {
+  cursor: pointer;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+.revenue-team-options {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 12;
+  min-width: 240px;
+  max-height: 320px;
+  overflow: auto;
+  padding: 12px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #17213a20;
+}
+.revenue-team-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+}
