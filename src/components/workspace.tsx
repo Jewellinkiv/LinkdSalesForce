@@ -282,7 +282,11 @@ function Modal({
   );
 }
 
-export default function Workspace() {
+export default function Workspace({
+  accountPerformanceEnabled = true,
+}: {
+  accountPerformanceEnabled?: boolean;
+}) {
   const [data, setData] = useState<Data | null>(null),
     [loading, setLoading] = useState(true),
     [signedOut, setSignedOut] = useState(false),
@@ -335,7 +339,11 @@ export default function Workspace() {
     const interval = setInterval(refresh, 15000);
     const update = () => {
       const v = new URLSearchParams(location.search).get("view");
-      const next = nav.some((n) => n[0] === v) ? (v as View) : "overview";
+      const next =
+        nav.some((n) => n[0] === v) &&
+        (v !== "performance" || accountPerformanceEnabled)
+          ? (v as View)
+          : "overview";
       setView(next);
       setPipelineView(next === "leads" ? "Active leads" : "Active pipeline");
       setQuery("");
@@ -347,7 +355,7 @@ export default function Workspace() {
       clearInterval(interval);
       window.removeEventListener("popstate", update);
     };
-  }, [refresh]);
+  }, [refresh, accountPerformanceEnabled]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(null), 6000);
@@ -698,6 +706,7 @@ export default function Workspace() {
         <span className="nav-section">WORKSPACE</span>
         <nav>
           {nav
+            .filter(([id]) => id !== "performance" || accountPerformanceEnabled)
             .filter((n) => n[0] !== "settings")
             .map(([id, label, Icon]) => (
               <button
@@ -1770,7 +1779,9 @@ export default function Workspace() {
           {view === "reports" && (
             <Reports data={data} openCustomer={setSelectedId} />
           )}
-          {view === "performance" && <RevenueReports workspace={data} />}
+          {view === "performance" && accountPerformanceEnabled && (
+            <RevenueReports workspace={data} />
+          )}
 
           {view === "settings" && (
             <>

@@ -1,6 +1,6 @@
 import { before, after, test } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHmac } from "node:crypto";
 import { Pool } from "pg";
 import type { User } from "../src/lib/types";
 import type { RevenueEntry } from "../src/lib/revenue";
@@ -1324,4 +1324,124 @@ test("standalone Stripe money counts as cash without invented billing and dedupl
   assert.equal(linked.totals.net, receipt.totals.net);
   assert.equal(linked.totals.payments, receipt.totals.payments);
   assert.equal(linked.reconciliation.receiptReviewCount, 0);
+});
+
+test("Command Center preserves signed identity, self scope, private owner access and replay protection", async () => {
+  const secret = "fixture-only-command-bridge-key-123456789";
+  const ownerOperator = randomUUID(),
+    salesOperator = randomUUID(),
+    adminOperator = randomUUID();
+  process.env.LINKD_ACCOUNT_PERFORMANCE_SECRET = secret;
+  process.env.FINANCE_OWNER_PLATFORM_OPERATOR_ID = ownerOperator;
+  process.env.LINKD_ACCOUNT_PERFORMANCE_USERS = JSON.stringify({
+    [ownerOperator]: owner.id,
+    [salesOperator]: sales.id,
+    [adminOperator]: admin.id,
+  });
+  const url =
+    "http://localhost:3017/api/integrations/command-account-performance";
+  const send = (
+    operatorId: string,
+    path: string,
+    options: {
+      nonce?: string;
+      at?: string;
+      tamper?: boolean;
+      canManage?: boolean;
+      body?: unknown;
+    } = {},
+  ) => {
+    const body = JSON.stringify({
+      nonce: options.nonce || randomUUID(),
+      method: options.body === undefined ? "GET" : "POST",
+      path,
+      query: path === "revenue/report" ? "?month=2026" : "",
+      body: options.body,
+      actor: {
+        operatorId,
+        displayName: "Fixture operator",
+        canManage: options.canManage ?? false,
+      },
+    });
+    const at = options.at || String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", secret)
+      .update(`account-performance/v1:${at}:${body}`)
+      .digest("hex");
+    return routes.POST(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          "x-linkd-report-at": at,
+          "x-linkd-report-signature": signature,
+        },
+        body: options.tamper ? body.replace('"GET"', '"POST"') : body,
+      }),
+      {
+        params: Promise.resolve({
+          path: ["integrations", "command-account-performance"],
+        }),
+      },
+    );
+  };
+  try {
+    assert.equal(
+      (
+        await routes.POST(new Request(url, { method: "POST", body: "{}" }), {
+          params: Promise.resolve({
+            path: ["integrations", "command-account-performance"],
+          }),
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (await send(ownerOperator, "revenue/access", { at: "1000000000" }))
+        .status,
+      401,
+    );
+    assert.equal(
+      (await send(ownerOperator, "revenue/access", { tamper: true })).status,
+      401,
+    );
+    const nonce = randomUUID();
+    assert.equal(
+      (await send(ownerOperator, "revenue/access", { nonce })).status,
+      200,
+    );
+    assert.equal(
+      (await send(ownerOperator, "revenue/access", { nonce })).status,
+      409,
+    );
+    assert.equal(
+      (await send(adminOperator, "owner/plans", { canManage: true })).status,
+      404,
+    );
+    assert.equal((await send(salesOperator, "owner/plans")).status, 404);
+    assert.equal(
+      (await send(ownerOperator, "owner/plans", { canManage: true })).status,
+      200,
+    );
+    const generic = await send(salesOperator, "revenue/report");
+    assert.equal(generic.status, 200);
+    assert.doesNotMatch(
+      await generic.text(),
+      /first_month_bps|residual_bps|bonus_cents|private_compensation/,
+    );
+    assert.equal(
+      (await send(salesOperator, "revenue/account", { body: {} })).status,
+      403,
+    );
+    process.env.ACCOUNT_PERFORMANCE_LOCATION = "command-centre";
+    assert.equal((await request("revenue/access", owner)).status, 404);
+    assert.equal((await request("owner/plans", owner)).status, 404);
+    assert.equal((await send(ownerOperator, "revenue/workspace")).status, 200);
+  } finally {
+    for (const key of [
+      "LINKD_ACCOUNT_PERFORMANCE_SECRET",
+      "FINANCE_OWNER_PLATFORM_OPERATOR_ID",
+      "LINKD_ACCOUNT_PERFORMANCE_USERS",
+      "ACCOUNT_PERFORMANCE_LOCATION",
+    ])
+      delete process.env[key];
+  }
 });
