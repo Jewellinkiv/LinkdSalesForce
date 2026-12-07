@@ -65,7 +65,7 @@ export function salesLines(entries: RevenueEntry[], plans: Plan[]) {
       .filter(
         (p) =>
           p.kind === "sales" &&
-          p.user_id === e.seller_id &&
+          (p.user_id === e.seller_id || e.seller_ids?.includes(p.user_id)) &&
           p.effective_month <= serviceMonth,
       )
       .sort((a, b) => b.effective_month.localeCompare(a.effective_month))[0];
@@ -131,7 +131,9 @@ export async function compensationPreview(
   const plans = plansResult.rows as Plan[],
     currentPlan = plans.find((p) => p.effective_month <= month);
   const { lines, held } = salesLines(
-    entries.filter((e) => e.seller_id === userId),
+    entries.filter(
+      (e) => e.seller_id === userId || e.seller_ids?.includes(userId),
+    ),
     plans,
   );
   const warnings: string[] = [];
@@ -164,6 +166,8 @@ export async function compensationPreview(
     );
   if (report.reconciliation.unallocatedChecks)
     warnings.push("Allocate all outstanding RJO check amounts.");
+  if (report.reconciliation.pendingChecks)
+    warnings.push("Verify outstanding RJO remittances and check clearing.");
   if (report.reconciliation.unverifiedAccounts)
     warnings.push(
       "Verify account history so missing sales attribution cannot omit eligible accounts.",

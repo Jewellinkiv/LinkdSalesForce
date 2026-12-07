@@ -7,10 +7,14 @@ import type { User } from "../lib/types";
 const cents = z.number().int().min(0).max(1000000000);
 const date = z.iso.date();
 export const monthInput = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
+export const reportPeriodInput = z
+  .string()
+  .regex(/^20\d{2}(-(0[1-9]|1[0-2]))?$/);
 export const profileInput = z
   .object({
     companyId: z.uuid(),
     sellerId: z.uuid().nullable(),
+    sharedSellerIds: z.array(z.uuid()).max(20).optional(),
     managerId: z.uuid().nullable(),
     soldOn: date.nullable(),
     firstServiceOn: date.nullable(),
@@ -97,7 +101,11 @@ export async function saveProfile(
   input: z.infer<typeof profileInput>,
   user: User,
 ) {
-  for (const id of [input.sellerId, input.managerId].filter(Boolean))
+  for (const id of [
+    input.sellerId,
+    input.managerId,
+    ...(input.sharedSellerIds || []),
+  ].filter(Boolean))
     if (!(await tx.query("SELECT id FROM users WHERE id=$1", [id])).rowCount)
       throw new HttpError(400, "Unknown team member.");
   const previous =
@@ -107,8 +115,8 @@ export async function saveProfile(
       ])
     ).rows[0] || null;
   await tx.query(
-    `INSERT INTO revenue_accounts(company_id,seller_id,manager_id,sold_on,first_service_on,active_from,active_until,verified,evidence) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
-    ON CONFLICT(company_id) DO UPDATE SET seller_id=$2,manager_id=$3,sold_on=$4,first_service_on=$5,active_from=$6,active_until=$7,verified=$8,evidence=$9,updated_at=now()`,
+    `INSERT INTO revenue_accounts(company_id,seller_id,manager_id,sold_on,first_service_on,active_from,active_until,verified,evidence,shared_seller_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::uuid[],'{}'))
+    ON CONFLICT(company_id) DO UPDATE SET seller_id=$2,manager_id=$3,sold_on=$4,first_service_on=$5,active_from=$6,active_until=$7,verified=$8,evidence=$9,shared_seller_ids=COALESCE($10::uuid[],revenue_accounts.shared_seller_ids),updated_at=now()`,
     [
       input.companyId,
       input.sellerId,
@@ -119,6 +127,7 @@ export async function saveProfile(
       input.activeUntil,
       input.verified,
       input.evidence,
+      input.sharedSellerIds || null,
     ],
   );
   await audit(tx, user, "account-profile", input.companyId, {
@@ -285,7 +294,7 @@ async function refreshCheckEntries(tx: Connection, checkId: string) {
         sourceReference: check.check_number,
       });
     await tx.query(
-      `UPDATE revenue_invoices SET remaining_cents=GREATEST(0,total_cents-COALESCE((SELECT sum(CASE WHEN kind IN ('payment','recovery') THEN amount_cents ELSE -amount_cents END) FROM revenue_entries WHERE invoice_id=$1 AND status='confirmed' AND kind<>'credit'),0)), updated_at=now() WHERE id=$1`,
+      `UPDATE revenue_invoices SET remaining_cents=GREATEST(0,total_cents-COALESCE((SELECT sum(CASE WHEN kind IN ('payment','recovery') THEN amount_cents ELSE -amount_cents END) FROM revenue_entries WHERE invoice_id=$1 AND status='confirmed' AND kind<>'credit'),0)), updated_at=now() WHERE id=$1 AND provider='rjo'`,
       [a.invoice_id],
     );
   }
@@ -353,11 +362,21 @@ export async function allocateCheck(
   ).rows[0];
   if (!check || !invoice)
     throw new HttpError(404, "Check or invoice not found.");
-  if (invoice.provider !== "rjo")
+  if (
+    invoice.provider !== "rjo" &&
+    !(
+      await tx.query(
+        "SELECT 1 FROM revenue_links s JOIN revenue_links r ON r.company_id=s.company_id AND r.provider='rjo' WHERE s.provider='stripe' AND s.external_id=$1",
+        [invoice.customer_id],
+      )
+    ).rowCount
+  )
     throw new HttpError(
       400,
-      "RJO checks can only be allocated to RJO invoices.",
+      "Link this invoice's account to RJO before allocating a check.",
     );
+  if (["void", "draft"].includes(invoice.status))
+    throw new HttpError(400, "Allocate only finalized, non-void invoices.");
   const existing = (
     await tx.query(
       "SELECT * FROM revenue_check_allocations WHERE check_id=$1 AND invoice_id=$2",
@@ -390,9 +409,18 @@ export async function allocateCheck(
       )
     ).rows[0].total,
   );
+  const stripeSettled = Number(
+    (
+      await tx.query(
+        "SELECT COALESCE(sum(CASE WHEN kind IN ('payment','credit','recovery') THEN amount_cents ELSE -amount_cents END),0) total FROM revenue_entries WHERE invoice_id=$1 AND provider='stripe' AND status='confirmed'",
+        [input.invoiceId],
+      )
+    ).rows[0].total,
+  );
   if (
     used + input.amountCents > check.amount_cents ||
-    invoiceUsed + input.amountCents > invoice.total_cents
+    invoiceUsed + input.amountCents >
+      invoice.total_cents - Math.max(0, stripeSettled)
   )
     throw new HttpError(
       409,
@@ -575,29 +603,34 @@ export async function importHistory(
 }
 
 export async function billingManagement(search = "") {
-  const [accounts, links, invoices, checks, runs] = await Promise.all([
-    db.query(
-      `SELECT c.id,c.name,c.owner_id,a.seller_id,a.manager_id,a.sold_on::text,a.first_service_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified,COALESCE(a.evidence,'') evidence FROM companies c LEFT JOIN revenue_accounts a ON a.company_id=c.id ORDER BY c.name`,
-    ),
-    db.query("SELECT * FROM revenue_links ORDER BY provider,external_id"),
-    db.query(
-      `SELECT i.*,i.issued_at::text,i.service_start::text,i.service_end::text,l.company_id,c.name company_name FROM revenue_invoices i LEFT JOIN revenue_links l ON l.provider=i.provider AND l.external_id=i.customer_id LEFT JOIN companies c ON c.id=l.company_id WHERE ($1='' OR i.external_id ILIKE $2 OR i.customer_id ILIKE $2 OR c.name ILIKE $2) ORDER BY i.issued_at DESC LIMIT 500`,
-      [search, `%${search}%`],
-    ),
-    db.query(
-      `SELECT c.*,c.received_on::text,c.deposited_on::text,c.cleared_on::text,c.returned_on::text,COALESCE((SELECT sum(amount_cents)::int FROM revenue_check_allocations WHERE check_id=c.id),0) allocated_cents FROM revenue_checks c WHERE ($1='' OR c.check_number ILIKE $2 OR c.reference ILIKE $2) ORDER BY c.received_on DESC LIMIT 500`,
-      [search, `%${search}%`],
-    ),
-    db.query(
-      "SELECT id,started_at,completed_at,status,invoices,error FROM revenue_sync_runs ORDER BY started_at DESC LIMIT 10",
-    ),
-  ]);
+  const [accounts, links, invoices, checks, runs, remittances] =
+    await Promise.all([
+      db.query(
+        `SELECT c.id,c.name,c.owner_id,a.seller_id,a.shared_seller_ids,a.manager_id,a.sold_on::text,a.first_service_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified,COALESCE(a.evidence,'') evidence FROM companies c LEFT JOIN revenue_accounts a ON a.company_id=c.id ORDER BY c.name`,
+      ),
+      db.query("SELECT * FROM revenue_links ORDER BY provider,external_id"),
+      db.query(
+        `SELECT i.*,i.issued_at::text,i.service_start::text,i.service_end::text,l.company_id,c.name company_name,EXISTS(SELECT 1 FROM revenue_links r WHERE r.company_id=l.company_id AND r.provider='rjo') rjo_customer FROM revenue_invoices i LEFT JOIN revenue_links l ON l.provider=i.provider AND l.external_id=i.customer_id LEFT JOIN companies c ON c.id=l.company_id WHERE ($1='' OR i.external_id ILIKE $2 OR i.customer_id ILIKE $2 OR c.name ILIKE $2) ORDER BY i.issued_at DESC LIMIT 500`,
+        [search, `%${search}%`],
+      ),
+      db.query(
+        `SELECT c.*,c.received_on::text,c.deposited_on::text,c.cleared_on::text,c.returned_on::text,COALESCE((SELECT sum(amount_cents)::int FROM revenue_check_allocations WHERE check_id=c.id),0) allocated_cents FROM revenue_checks c WHERE ($1='' OR c.check_number ILIKE $2 OR c.reference ILIKE $2) ORDER BY c.received_on DESC LIMIT 500`,
+        [search, `%${search}%`],
+      ),
+      db.query(
+        "SELECT id,started_at,completed_at,status,invoices,error FROM revenue_sync_runs ORDER BY started_at DESC LIMIT 10",
+      ),
+      db.query(
+        "SELECT *,received_on::text FROM revenue_remittances ORDER BY month DESC",
+      ),
+    ]);
   return {
     accounts: accounts.rows,
     links: links.rows,
     invoices: invoices.rows,
     checks: checks.rows,
     runs: runs.rows,
+    remittances: remittances.rows,
     stripeConfigured: Boolean(
       process.env.REVENUE_STRIPE_SECRET_KEY &&
       process.env.REVENUE_STRIPE_ACCOUNT_ID,

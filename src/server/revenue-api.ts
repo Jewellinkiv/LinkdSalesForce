@@ -29,9 +29,11 @@ export async function revenueRoute(
   if (request.method === "GET" && path === "revenue/report")
     return json(
       await revenueReport(
-        ledger.monthInput.parse(url.searchParams.get("month")),
+        ledger.reportPeriodInput.parse(url.searchParams.get("month")),
         user,
-        url.searchParams.get("owner") || "all",
+        url.searchParams.getAll("owners").length
+          ? url.searchParams.getAll("owners")
+          : url.searchParams.get("owner") || "all",
         url.searchParams.get("relationship") || "either",
         url.searchParams.get("cohort") || "all",
       ),
@@ -72,7 +74,37 @@ export async function revenueRoute(
     await transaction((tx) =>
       ledger.updateCheck(tx, ledger.checkStatusInput.parse(body), user),
     );
-  else if (path === "revenue/allocate")
+  else if (path === "revenue/remittance-check") {
+    const p = z
+      .object({ externalId: z.string().min(1).max(200), checkId: z.uuid() })
+      .strict()
+      .parse(body);
+    await transaction(async (tx) => {
+      const r = (
+        await tx.query(
+          "SELECT * FROM revenue_remittances WHERE external_id=$1 FOR UPDATE",
+          [p.externalId],
+        )
+      ).rows[0];
+      const c = (
+        await tx.query("SELECT * FROM revenue_checks WHERE id=$1 FOR UPDATE", [
+          p.checkId,
+        ])
+      ).rows[0];
+      if (!r || !c || r.amount_cents !== c.amount_cents || c.returned_on)
+        throw new HttpError(
+          400,
+          "Choose a non-returned check matching the remittance total.",
+        );
+      if (r.check_id && r.check_id !== c.id)
+        throw new HttpError(409, "This remittance already has a check.");
+      await tx.query(
+        "UPDATE revenue_remittances SET check_id=$2 WHERE external_id=$1",
+        [p.externalId, p.checkId],
+      );
+      await ledger.audit(tx, user, "remittance-check", p.externalId, p);
+    });
+  } else if (path === "revenue/allocate")
     await transaction((tx) =>
       ledger.allocateCheck(tx, ledger.allocationInput.parse(body), user),
     );

@@ -3,6 +3,7 @@ export type RevenueRow = {
   companyId: string;
   name: string;
   sellerId: string | null;
+  sellerIds: string[];
   sellerName: string | null;
   managerId: string | null;
   managerName: string | null;
@@ -38,6 +39,7 @@ export type RevenueEntry = {
   recurring_cents: number;
   total_cents: number;
   seller_id: string | null;
+  seller_ids?: string[];
   sold_on: string | null;
   first_service_on: string | null;
   active_from: string | null;
@@ -46,6 +48,16 @@ export type RevenueEntry = {
 };
 export type RevenueReport = {
   month: string;
+  period: "month" | "year";
+  trend: {
+    month: string;
+    recurring: number;
+    net: number;
+    payments: number;
+    change: number;
+    complete: boolean;
+    future: boolean;
+  }[];
   previousMonth: string;
   timezone: string;
   provisional: boolean;
@@ -75,6 +87,7 @@ export type RevenueReport = {
     reviewInvoices: number;
     unverifiedAccounts: number;
     unallocatedChecks: number;
+    pendingChecks: number;
     lastSync: string | null;
     syncStatus: string | null;
     currentMonth: boolean;

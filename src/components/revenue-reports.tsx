@@ -54,8 +54,9 @@ function exportRows(report: RevenueReport) {
 export function RevenueReports({ workspace }: { workspace: Workspace }) {
   const [tab, setTab] = useState("accounts"),
     [month, setMonth] = useState(reportingMonth()),
-    [owner, setOwner] = useState(
-      workspace.user.role === "sales" ? workspace.user.id : "all",
+    [period, setPeriod] = useState<"month" | "year">("month"),
+    [owners, setOwners] = useState<string[]>(
+      workspace.user.role === "sales" ? [workspace.user.id] : [],
     ),
     [relationship, setRelationship] = useState("either"),
     [cohort, setCohort] = useState("all");
@@ -77,7 +78,12 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
     let cancelled = false;
     setReport(null);
     setError("");
-    const params = new URLSearchParams({ month, owner, relationship, cohort });
+    const params = new URLSearchParams({
+      month: period === "year" ? month.slice(0, 4) : month,
+      relationship,
+      cohort,
+    });
+    for (const id of owners) params.append("owners", id);
     revenueApi(`revenue/report?${params}`)
       .then((value) => {
         if (!cancelled) setReport(value);
@@ -88,7 +94,7 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
     return () => {
       cancelled = true;
     };
-  }, [month, owner, relationship, cohort, revision]);
+  }, [month, period, owners, relationship, cohort, revision]);
   return (
     <div className="revenue-view">
       <div className="revenue-tabs" role="tablist" aria-label="Payment reports">
@@ -123,29 +129,90 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
         <>
           <div className="revenue-toolbar">
             <label>
-              Month
-              <input
-                type="month"
-                min="2026-01"
-                value={month}
-                onChange={(e) => {
-                  if (e.target.value) setMonth(e.target.value);
-                }}
-              />
+              Period
+              <select
+                value={period}
+                onChange={(e) => setPeriod(e.target.value as "month" | "year")}
+              >
+                <option value="month">Month</option>
+                <option value="year">Full year</option>
+              </select>
             </label>
             <label>
-              Team member
-              <select value={owner} onChange={(e) => setOwner(e.target.value)}>
-                {access.global && <option value="all">All team members</option>}
+              {period === "year" ? "Year" : "Month"}
+              {period === "year" ? (
+                <select
+                  value={month.slice(0, 4)}
+                  onChange={(e) =>
+                    setMonth(`${e.target.value}-${month.slice(5)}`)
+                  }
+                >
+                  {Array.from(
+                    {
+                      length: Math.max(
+                        1,
+                        Number(reportingMonth().slice(0, 4)) - 2026 + 1,
+                      ),
+                    },
+                    (_, i) => String(2026 + i),
+                  ).map((year) => (
+                    <option value={year} key={year}>
+                      {year}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  type="month"
+                  min="2026-01"
+                  value={month}
+                  onChange={(e) => {
+                    if (e.target.value) setMonth(e.target.value);
+                  }}
+                />
+              )}
+            </label>
+            <details className="revenue-team-picker">
+              <summary>
+                {owners.length === 0
+                  ? "All team members"
+                  : owners.length === 1
+                    ? workspace.users.find((u) => u.id === owners[0])?.name ||
+                      "Team member"
+                    : `${owners.length} team members`}
+              </summary>
+              <div className="revenue-team-options">
+                {access.global && (
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={owners.length === 0}
+                      onChange={() => setOwners([])}
+                    />
+                    All team members
+                  </label>
+                )}
                 {workspace.users
                   .filter((u) => access.global || u.id === workspace.user.id)
                   .map((u) => (
-                    <option key={u.id} value={u.id}>
+                    <label key={u.id}>
+                      <input
+                        type="checkbox"
+                        checked={owners.includes(u.id)}
+                        disabled={!access.global}
+                        onChange={(e) =>
+                          setOwners((current) =>
+                            e.target.checked
+                              ? [...current, u.id]
+                              : current.filter((id) => id !== u.id),
+                          )
+                        }
+                      />
                       {u.name}
-                    </option>
+                    </label>
                   ))}
-              </select>
-            </label>
+              </div>
+            </details>
             <label>
               Relationship
               <select
@@ -158,13 +225,13 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
               </select>
             </label>
             <label>
-              Sales cohort
+              Account history
               <select
                 value={cohort}
                 onChange={(e) => setCohort(e.target.value)}
               >
-                <option value="all">All sale dates</option>
-                <option value="2026">Sold in 2026</option>
+                <option value="all">All history</option>
+                <option value="2026">2026 account history</option>
               </select>
             </label>
             <button
@@ -194,7 +261,7 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
                   {tab === "growth"
                     ? "Recurring payments received"
                     : "Account payments"}{" "}
-                  · {month}
+                  · {report.month}
                 </h2>
                 {report.provisional && (
                   <span className="badge amber">Provisional</span>
@@ -204,7 +271,9 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
                 {(tab === "accounts"
                   ? [
                       [
-                        "Active accounts",
+                        report.period === "year"
+                          ? "Active during year"
+                          : "Active accounts",
                         String(report.rows.filter((r) => r.active).length),
                         `${report.rows.length} accounts in this report`,
                       ],
@@ -216,28 +285,50 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
                       [
                         "Currently unpaid",
                         dollars(report.totals.unpaid),
-                        "Remaining on invoices issued in the selected month",
+                        `Remaining on invoices issued in the selected ${report.period}`,
                       ],
                     ]
-                  : [
-                      [
-                        "Previous month",
-                        dollars(report.growth.previous),
-                        `${report.previousMonth} · net recurring payments`,
-                      ],
-                      [
-                        "Selected month",
-                        dollars(report.growth.current),
-                        `${month} · net recurring payments`,
-                      ],
-                      [
-                        "Monthly change",
-                        dollars(report.growth.change),
-                        report.growth.percent === null
-                          ? "No positive comparison baseline"
-                          : `${report.growth.percent.toFixed(1)}%`,
-                      ],
-                    ]
+                  : report.period === "year"
+                    ? [
+                        [
+                          "Recurring received",
+                          dollars(report.totals.recurring),
+                          `${report.month} · net recurring payments`,
+                        ],
+                        [
+                          "Months with growth",
+                          String(
+                            report.trend.filter(
+                              (m) => m.complete && m.change > 0,
+                            ).length,
+                          ),
+                          "Completed months compared with their prior month",
+                        ],
+                        [
+                          "Payments received",
+                          dollars(report.totals.collected),
+                          `${report.totals.payments} payments · ${report.totals.payingAccounts} paying accounts`,
+                        ],
+                      ]
+                    : [
+                        [
+                          "Previous month",
+                          dollars(report.growth.previous),
+                          `${report.previousMonth} · net recurring payments`,
+                        ],
+                        [
+                          "Selected month",
+                          dollars(report.growth.current),
+                          `${month} · net recurring payments`,
+                        ],
+                        [
+                          "Monthly change",
+                          dollars(report.growth.change),
+                          report.growth.percent === null
+                            ? "No positive comparison baseline"
+                            : `${report.growth.percent.toFixed(1)}%`,
+                        ],
+                      ]
                 ).map(([label, value, detail]) => (
                   <div className="metric" key={label}>
                     <span>{label}</span>
@@ -317,7 +408,7 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
                         <tr>
                           <th>Source</th>
                           <th>{report.previousMonth}</th>
-                          <th>{month}</th>
+                          <th>{report.month}</th>
                           <th>Change</th>
                         </tr>
                       </thead>
@@ -332,6 +423,42 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
                             <td>{dollars(s.previous)}</td>
                             <td>{dollars(s.current)}</td>
                             <td>{dollars(s.current - s.previous)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+              {report.period === "year" && (
+                <section className="panel">
+                  <div className="panel-head">
+                    <h2>Monthly payment history · {report.month}</h2>
+                  </div>
+                  <div className="table-scroll">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Month</th>
+                          <th>Payments</th>
+                          <th>Net received</th>
+                          <th>Recurring received</th>
+                          <th>Change from prior month</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {report.trend.map((m) => (
+                          <tr key={m.month}>
+                            <td>
+                              {m.month}
+                              {!m.complete && !m.future && (
+                                <span className="badge amber">In progress</span>
+                              )}
+                            </td>
+                            <td>{m.future ? "—" : m.payments}</td>
+                            <td>{m.future ? "—" : dollars(m.net)}</td>
+                            <td>{m.future ? "—" : dollars(m.recurring)}</td>
+                            <td>{m.future ? "—" : dollars(m.change)}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -419,6 +546,8 @@ export function RevenueReports({ workspace }: { workspace: Workspace }) {
                     <dd>{report.reconciliation.unverifiedAccounts}</dd>
                     <dt>Unallocated RJO checks</dt>
                     <dd>{dollars(report.reconciliation.unallocatedChecks)}</dd>
+                    <dt>RJO remittances / checks awaiting confirmation</dt>
+                    <dd>{dollars(report.reconciliation.pendingChecks)}</dd>
                     <dt>Last Stripe sync</dt>
                     <dd>
                       {report.reconciliation.lastSync

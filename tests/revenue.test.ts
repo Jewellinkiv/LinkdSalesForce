@@ -637,8 +637,9 @@ test("Stripe backfill reads all pages, counts proven cash only, preserves credit
   const fixture = {
     accounts: { retrieve: async () => ({ id: "acct_fixture" }) },
     invoices: {
-      list: () =>
-        each([
+      list: (options: { customer: string }) => {
+        assert.equal(options.customer, "cus_fixture");
+        return each([
           invoice,
           {
             ...invoice,
@@ -648,7 +649,8 @@ test("Stripe backfill reads all pages, counts proven cash only, preserves credit
             status: "open",
           },
           { ...invoice, id: "in_cashless", amount_paid: 50000 },
-        ]),
+        ]);
+      },
       listLineItems: () =>
         each([
           {
@@ -962,4 +964,145 @@ test("overlapping history files replay already returned checks without reversing
     (await reports.revenueReport("2026-03", owner)).totals.net,
     -40000,
   );
+});
+
+test("annual shared history and multiple members count each account and payment once", async () => {
+  await db.query(
+    "UPDATE revenue_accounts SET shared_seller_ids=$2,history_cohort='2026' WHERE company_id=$1",
+    [company, [admin.id]],
+  );
+  const seller = await reports.revenueReport(
+    "2026",
+    owner,
+    sales.id,
+    "sold",
+    "2026",
+  );
+  const shared = await reports.revenueReport(
+    "2026",
+    owner,
+    admin.id,
+    "sold",
+    "2026",
+  );
+  const combined = await reports.revenueReport(
+    "2026",
+    owner,
+    [sales.id, admin.id],
+    "sold",
+    "2026",
+  );
+  assert.equal(seller.rows.length, 1);
+  assert.equal(shared.rows.length, 1);
+  assert.equal(combined.rows.length, 1);
+  assert.deepEqual(combined.totals, seller.totals);
+  assert.equal(combined.trend.length, 12);
+  assert.equal(
+    combined.trend.reduce((s, m) => s + m.net, 0),
+    combined.totals.net,
+  );
+  assert.equal(combined.trend.find((m) => m.month === "2026-03")!.net, -40000);
+  assert.equal(
+    (
+      await request(
+        `revenue/report?month=2026&owners=${sales.id}&owners=${admin.id}`,
+        sales,
+      )
+    ).status,
+    403,
+  );
+  const personal = await reports.revenueReport(
+    "2026",
+    { ...admin, role: "sales" },
+    "all",
+    "sold",
+    "2026",
+  );
+  assert.equal(personal.rows[0].companyId, company);
+  assert.equal(personal.totals.net, seller.totals.net);
+  await assert.rejects(reports.revenueReport("2026-13", owner));
+});
+
+test("RJO checks can settle linked Stripe invoices without duplicating billing or overwriting Stripe balances", async () => {
+  const invoice = randomUUID();
+  await db.query(
+    "INSERT INTO revenue_invoices(id,provider,external_id,customer_id,currency,issued_at,service_start,service_end,total_cents,remaining_cents,recurring_cents,classification,status,reference) VALUES($1,'stripe','in_rjo_check','cus_fixture','usd','2026-12-01T12:00:00Z','2026-12-01','2027-01-01',10000,0,10000,'recurring','paid','RJO-STRIPE')",
+    [invoice],
+  );
+  const check = await transaction((tx) =>
+    ledger.addCheck(
+      tx,
+      {
+        checkNumber: "REAL-RJO-CHECK",
+        amountCents: 10000,
+        receivedOn: "2026-12-02",
+        reference: "Source check remittance",
+      },
+      owner,
+    ),
+  );
+  await transaction((tx) =>
+    ledger.allocateCheck(
+      tx,
+      { checkId: check, invoiceId: invoice, amountCents: 10000 },
+      owner,
+    ),
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT remaining_cents FROM revenue_invoices WHERE id=$1",
+        [invoice],
+      )
+    ).rows[0].remaining_cents,
+    0,
+  );
+  assert.equal(
+    (await reports.revenueReport("2026-12", owner)).totals.collected,
+    0,
+  );
+  assert.equal(
+    (await reports.revenueReport("2026-12", owner)).reconciliation
+      .pendingChecks,
+    10000,
+  );
+  await db.query(
+    "INSERT INTO revenue_remittances(external_id,month,received_on,amount_cents,reference,lines) VALUES('statement-test','2026-12','2026-12-02',10000,'RJO source statement','[]')",
+  );
+  assert.equal(
+    (await reports.revenueReport("2026-12", owner)).reconciliation
+      .pendingChecks,
+    20000,
+  );
+  assert.equal(
+    (
+      await request("revenue/remittance-check", admin, {
+        externalId: "statement-test",
+        checkId: check,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (await reports.revenueReport("2026-12", owner)).reconciliation
+      .pendingChecks,
+    10000,
+  );
+  await transaction((tx) =>
+    ledger.updateCheck(
+      tx,
+      {
+        checkId: check,
+        depositedOn: "2026-12-02",
+        clearedOn: "2026-12-03",
+        returnedOn: null,
+      },
+      owner,
+    ),
+  );
+  const result = await reports.revenueReport("2026-12", owner);
+  assert.equal(result.totals.collected, 10000);
+  assert.equal(result.totals.payments, 1);
+  assert.equal(result.reconciliation.pendingChecks, 0);
+  assert.equal(result.totals.billed, 10000);
 });

@@ -300,16 +300,35 @@ export async function syncStripeRevenue(
       "UPDATE revenue_sync_runs SET source_account=$2 WHERE id=$1",
       [runId, account.id],
     );
-    const customers = new Set<string>();
-    // Full pagination intentionally includes pre-2026 invoices paid or adjusted in 2026.
-    for await (const invoice of stripe.invoices.list({ limit: 100 })) {
+    const customers = new Set<string>(
+      (
+        await db.query(
+          "SELECT external_id FROM revenue_links WHERE provider='stripe' ORDER BY external_id",
+        )
+      ).rows.map((row) => row.external_id),
+    );
+    if (!customers.size)
+      throw new HttpError(503, "Link billing customers before syncing Stripe.");
+    // A shared Stripe account may contain other businesses. Only linked customers
+    // belong in this ledger; include their older invoices for late cash/adjustments.
+    async function* linkedInvoices() {
+      for (const customer of customers)
+        for await (const invoice of stripe.invoices.list({
+          customer,
+          limit: 100,
+        })) {
+          if (objectId(invoice.customer) !== customer)
+            throw new Error("Unexpected invoice customer");
+          yield invoice;
+        }
+    }
+    async function syncInvoice(invoice: Stripe.Invoice) {
       if (++count > 100000)
         throw new Error(
           "Invoice limit exceeded; use a partitioned historical import",
         );
       const customer = objectId(invoice.customer);
       if (!customer) throw new Error("Invoice customer identity unavailable");
-      customers.add(customer);
       const { classification: c, evidence } = await invoiceEvidence(
         stripe,
         invoice,
@@ -356,6 +375,18 @@ export async function syncStripeRevenue(
       ]);
       onProgress?.();
     }
+    let batch: Stripe.Invoice[] = [];
+    const flush = async () => {
+      const results = await Promise.allSettled(batch.map(syncInvoice));
+      batch = [];
+      const failure = results.find((r) => r.status === "rejected");
+      if (failure?.status === "rejected") throw failure.reason;
+    };
+    for await (const invoice of linkedInvoices()) {
+      batch.push(invoice);
+      if (batch.length === 4) await flush();
+    }
+    if (batch.length) await flush();
     // Manual balance adjustments are credits too; credit-note balance entries are
     // excluded here because the credit note itself is already recorded above.
     for (const customer of customers)

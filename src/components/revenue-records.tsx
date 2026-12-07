@@ -8,6 +8,7 @@ type Account = {
   name: string;
   owner_id: string;
   seller_id: string | null;
+  shared_seller_ids: string[] | null;
   manager_id: string | null;
   sold_on: string | null;
   first_service_on: string | null;
@@ -29,6 +30,7 @@ type Invoice = {
   service_start: string | null;
   service_end: string | null;
   review_reason: string;
+  rjo_customer: boolean;
 };
 type Check = {
   id: string;
@@ -46,6 +48,15 @@ type Management = {
   links: { provider: string; external_id: string; company_id: string }[];
   invoices: Invoice[];
   checks: Check[];
+  remittances: {
+    external_id: string;
+    month: string;
+    received_on: string;
+    amount_cents: number;
+    reference: string;
+    check_id: string | null;
+    lines: { invoice: string; companyName: string; cents: number }[];
+  }[];
   runs: {
     id: string;
     status: string;
@@ -227,6 +238,7 @@ export function BillingRecords({
             onSubmit={submit("revenue/account", (f) => ({
               companyId: account.id,
               sellerId: nullable(f, "sellerId"),
+              sharedSellerIds: account.shared_seller_ids || [],
               managerId: nullable(f, "managerId"),
               soldOn: nullable(f, "soldOn"),
               firstServiceOn: nullable(f, "firstServiceOn"),
@@ -236,6 +248,15 @@ export function BillingRecords({
               evidence: text(f, "evidence"),
             }))}
           >
+            {account.shared_seller_ids?.length ? (
+              <p>
+                Historical shared sales:{" "}
+                {workspace.users
+                  .filter((u) => account.shared_seller_ids?.includes(u.id))
+                  .map((u) => u.name)
+                  .join(", ")}
+              </p>
+            ) : null}
             {users("sellerId", account.seller_id)}
             {users("managerId", account.manager_id || account.owner_id)}
             <Field
@@ -391,6 +412,71 @@ export function BillingRecords({
           </button>
         </form>
       </Group>
+      <Group title="RJO remittance statements">
+        {data.remittances.map((r) => (
+          <section key={r.external_id}>
+            <h3>
+              {r.month} · {dollars(r.amount_cents)}
+            </h3>
+            <p>
+              {r.reference} ·{" "}
+              {r.check_id
+                ? "Check linked"
+                : "Awaiting check and clearing evidence"}
+            </p>
+            <div className="table-scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Account</th>
+                    <th>Invoice</th>
+                    <th>Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {r.lines.map((line, index) => (
+                    <tr key={index}>
+                      <td>{line.companyName}</td>
+                      <td>{line.invoice}</td>
+                      <td>{dollars(line.cents)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {!r.check_id && (
+              <form
+                className="revenue-form"
+                onSubmit={submit("revenue/remittance-check", (f) => ({
+                  externalId: r.external_id,
+                  checkId: text(f, "checkId"),
+                }))}
+              >
+                <label>
+                  Matching received check
+                  <select name="checkId" required>
+                    <option value="">Choose a recorded check</option>
+                    {data.checks
+                      .filter(
+                        (c) =>
+                          c.amount_cents === r.amount_cents && !c.returned_on,
+                      )
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.check_number}
+                        </option>
+                      ))}
+                  </select>
+                </label>
+                <button className="button" disabled={busy}>
+                  Link check to statement
+                </button>
+              </form>
+            )}
+          </section>
+        ))}
+        {!data.remittances.length && <p>No remittance statements imported.</p>}
+      </Group>
       <Group title="Receive an RJO check">
         <form
           className="revenue-form"
@@ -505,7 +591,7 @@ export function BillingRecords({
             <select name="invoiceId" required>
               <option value="">Choose invoice</option>
               {data.invoices
-                .filter((i) => i.provider === "rjo")
+                .filter((i) => i.provider === "rjo" || i.rjo_customer)
                 .map((i) => (
                   <option key={i.id} value={i.id}>
                     {i.company_name} · {i.external_id} ·{" "}

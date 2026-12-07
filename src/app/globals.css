@@ -3891,3 +3891,34 @@ main {
   color: var(--muted);
   font-size: 12px;
 }
+.revenue-team-picker {
+  position: relative;
+  min-width: 170px;
+}
+.revenue-team-picker > summary {
+  cursor: pointer;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+}
+.revenue-team-options {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 12;
+  min-width: 240px;
+  max-height: 320px;
+  overflow: auto;
+  padding: 12px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #17213a20;
+}
+.revenue-team-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+}
