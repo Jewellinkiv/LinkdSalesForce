@@ -146,6 +146,55 @@ export async function revenueRoute(
         );
     });
     return json({ ok: true, queued: true });
+  } else if (path === "revenue/receipt-review") {
+    const p = z
+      .object({
+        id: z.string().regex(/^(ch|py)_[A-Za-z0-9]+$/),
+        classification: z.enum(["recurring", "other"]),
+        recurringCents: z.number().int().min(0),
+        serviceStart: z.iso.date().nullable(),
+        serviceEnd: z.iso.date().nullable(),
+        reason: z.string().trim().min(10).max(1000),
+      })
+      .strict()
+      .parse(body);
+    if (
+      (p.classification === "recurring" &&
+        (!p.serviceStart || !p.serviceEnd || p.serviceEnd <= p.serviceStart)) ||
+      (p.classification === "other" && p.recurringCents !== 0)
+    )
+      throw new HttpError(
+        400,
+        "Check the service period and recurring amount.",
+      );
+    await transaction(async (tx) => {
+      const prior = (
+        await tx.query(
+          "SELECT * FROM revenue_stripe_receipts WHERE charge_id=$1 FOR UPDATE",
+          [p.id],
+        )
+      ).rows[0];
+      if (!prior || p.recurringCents > prior.unallocated_cents)
+        throw new HttpError(
+          400,
+          "Recurring amount exceeds the unallocated receipt.",
+        );
+      await tx.query(
+        "UPDATE revenue_stripe_receipts SET classification=$2,recurring_cents=$3,service_start=$4,service_end=$5,reviewed=true,review_reason=$6 WHERE charge_id=$1",
+        [
+          p.id,
+          p.classification,
+          p.recurringCents,
+          p.serviceStart,
+          p.serviceEnd,
+          p.reason,
+        ],
+      );
+      await ledger.audit(tx, user, "receipt-review", p.id, {
+        previous: prior,
+        next: p,
+      });
+    });
   } else if (path === "revenue/invoice-review") {
     const p = z
       .object({

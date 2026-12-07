@@ -88,6 +88,8 @@ export type RevenueReport = {
     unverifiedAccounts: number;
     unallocatedChecks: number;
     pendingChecks: number;
+    receiptReviewCount: number;
+    receiptReviewAmount: number;
     lastSync: string | null;
     syncStatus: string | null;
     currentMonth: boolean;

@@ -64,6 +64,13 @@ type Management = {
     invoices: number;
     error: string | null;
   }[];
+  receipts: {
+    charge_id: string;
+    company_name: string;
+    unallocated_cents: number;
+    reference: string;
+    classification: string;
+  }[];
   stripeConfigured: boolean;
 };
 const text = (f: FormData, key: string) => String(f.get(key) || "").trim();
@@ -411,6 +418,95 @@ export function BillingRecords({
             Record RJO invoice
           </button>
         </form>
+      </Group>
+      <Group title="Standalone Stripe receipts">
+        <p>
+          Confirmed payments received outside an invoice. Review service dates
+          and recurring amounts against the agreement.
+        </p>
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Account</th>
+                <th>Receipt</th>
+                <th>Amount</th>
+                <th>Classification</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.receipts.map((r) => (
+                <tr key={r.charge_id}>
+                  <td>{r.company_name}</td>
+                  <td>
+                    {r.reference}
+                    <div className="revenue-muted">{r.charge_id}</div>
+                  </td>
+                  <td>{dollars(r.unallocated_cents)}</td>
+                  <td>{r.classification}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {!!data.receipts.length && (
+          <form
+            className="revenue-form"
+            onSubmit={submit("revenue/receipt-review", (f) => ({
+              id: text(f, "id"),
+              classification: text(f, "classification"),
+              recurringCents: amount(f, "recurring"),
+              serviceStart: nullable(f, "serviceStart"),
+              serviceEnd: nullable(f, "serviceEnd"),
+              reason: text(f, "reason"),
+            }))}
+          >
+            <label>
+              Receipt
+              <select name="id" required>
+                <option value="">Choose receipt</option>
+                {data.receipts.map((r) => (
+                  <option key={r.charge_id} value={r.charge_id}>
+                    {r.company_name} · {dollars(r.unallocated_cents)} ·{" "}
+                    {r.charge_id}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Classification
+              <select name="classification">
+                <option value="other">Setup / other</option>
+                <option value="recurring">Recurring service</option>
+              </select>
+            </label>
+            <Field
+              label="Recurring portion, excluding tax ($)"
+              name="recurring"
+              type="number"
+              value={0}
+            />
+            <Field
+              label="Service starts"
+              name="serviceStart"
+              type="date"
+              required={false}
+            />
+            <Field
+              label="Service ends (exclusive)"
+              name="serviceEnd"
+              type="date"
+              required={false}
+            />
+            <Field
+              label="Supporting agreement or source evidence"
+              name="reason"
+            />
+            <button className="button" disabled={busy}>
+              Save receipt classification
+            </button>
+          </form>
+        )}
       </Group>
       <Group title="RJO remittance statements">
         {data.remittances.map((r) => (

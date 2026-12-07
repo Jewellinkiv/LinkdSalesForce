@@ -40,7 +40,17 @@ export async function loadEntries(
       [from, through],
     )
   ).rows;
-  return [...regular, ...credits];
+  const receipts = (
+    await connection.query(
+      `SELECT e.id,e.provider,e.external_id,e.kind,e.amount_cents,e.occurred_at::text,e.status,e.payment_reference,e.source_reference,
+    r.charge_id invoice_reference,r.service_start::text,r.service_end::text,r.classification,r.recurring_cents,r.unallocated_cents total_cents,l.company_id,c.name company_name,
+    a.seller_id,array_remove(ARRAY[a.seller_id] || COALESCE(a.shared_seller_ids,'{}'::uuid[]),NULL) seller_ids,a.sold_on::text,a.first_service_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified
+    FROM revenue_entries e JOIN revenue_stripe_receipts r ON r.charge_id=e.stripe_receipt_id LEFT JOIN revenue_links l ON l.provider='stripe' AND l.external_id=r.customer_id LEFT JOIN companies c ON c.id=l.company_id LEFT JOIN revenue_accounts a ON a.company_id=l.company_id
+    WHERE e.occurred_at >= ($1||'-01')::timestamp AT TIME ZONE 'America/Chicago' AND e.occurred_at < (($2||'-01')::date+interval '1 month')::timestamp AT TIME ZONE 'America/Chicago'`,
+      [from, through],
+    )
+  ).rows;
+  return [...regular, ...credits, ...receipts];
 }
 export async function revenueReport(
   month: string,
@@ -74,7 +84,7 @@ export async function revenueReport(
       throw new HttpError(403, "Use your own account report.");
     owners = [user.id];
   }
-  const [profiles, entries, invoices, reconcile, sync, checks] =
+  const [profiles, entries, invoices, reconcile, sync, checks, receiptReview] =
     await Promise.all([
       connection.query(`SELECT c.id company_id,c.name,c.owner_id,c.lifecycle,a.seller_id,array_remove(ARRAY[a.seller_id] || COALESCE(a.shared_seller_ids,'{}'::uuid[]),NULL) seller_ids,(SELECT string_agg(u.name,', ' ORDER BY u.name) FROM users u WHERE u.id=ANY(array_remove(ARRAY[a.seller_id] || COALESCE(a.shared_seller_ids,'{}'::uuid[]),NULL))) seller_name,COALESCE(a.manager_id,c.owner_id) manager_id,m.name manager_name,
       a.history_cohort,a.sold_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified
@@ -94,6 +104,9 @@ export async function revenueReport(
       ),
       connection.query(
         `SELECT COALESCE(sum(c.amount_cents-COALESCE((SELECT sum(a.amount_cents) FROM revenue_check_allocations a WHERE a.check_id=c.id),0)),0)::int unallocated,COALESCE(sum(c.amount_cents) FILTER(WHERE c.cleared_on IS NULL),0)::int pending,(SELECT COALESCE(sum(amount_cents),0)::int FROM revenue_remittances WHERE check_id IS NULL) remittances FROM revenue_checks c WHERE c.returned_on IS NULL`,
+      ),
+      connection.query(
+        "SELECT count(*)::int count,COALESCE(sum(unallocated_cents),0)::int amount FROM revenue_stripe_receipts WHERE unallocated_cents>0 AND classification='review'",
       ),
     ]);
   const selected = profiles.rows.filter(
@@ -204,6 +217,8 @@ export async function revenueReport(
     unverifiedAccounts: rows.filter((r) => !r.verified).length,
     unallocatedChecks: checks.rows[0].unallocated,
     pendingChecks: checks.rows[0].pending + checks.rows[0].remittances,
+    receiptReviewCount: receiptReview.rows[0].count,
+    receiptReviewAmount: receiptReview.rows[0].amount,
     lastSync: sync.rows[0]?.completed_at || null,
     syncStatus: sync.rows[0]?.status || null,
     currentMonth: end >= currentMonth,
@@ -242,7 +257,8 @@ export async function revenueReport(
         reconciliation.reviewInvoices +
         reconciliation.unverifiedAccounts +
         reconciliation.unallocatedChecks +
-        reconciliation.pendingChecks,
+        reconciliation.pendingChecks +
+        reconciliation.receiptReviewCount,
       ),
     rows,
     entries: current,
