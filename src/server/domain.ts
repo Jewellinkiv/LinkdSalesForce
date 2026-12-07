@@ -323,6 +323,19 @@ export async function changeStage(
     }
     if (stage === "Won") {
       const { technical: owner, cs } = await handoffOwners(tx, user.id);
+      // Capture the original seller at the sale, before ownership changes during
+      // onboarding. Existing historical attribution survives renewals/upsells.
+      await tx.query(
+        `INSERT INTO revenue_accounts(company_id,seller_id,manager_id,sold_on,evidence)
+         VALUES($1,$2,$3,(now() AT TIME ZONE 'America/Chicago')::date,$4)
+         ON CONFLICT(company_id) DO NOTHING`,
+        [
+          deal.company_id,
+          deal.owner_id,
+          cs,
+          `Won opportunity ${id}; service activation remains to be verified.`,
+        ],
+      );
       const projectId = randomUUID();
       const result = await tx.query(
         "INSERT INTO onboarding(id,opportunity_id,company_id,owner_id,cs_owner_id,sales_owner_id,package,readiness,target_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now()+interval '28 days') ON CONFLICT(opportunity_id) DO NOTHING RETURNING id",

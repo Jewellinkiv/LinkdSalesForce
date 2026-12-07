@@ -577,6 +577,32 @@ test("concurrent won transitions create exactly one onboarding and one checklist
   ).rows;
   assert.equal(tasks.length, domain.checklistFor("Full suite").length);
   assert.equal(new Set(tasks.map((t) => t.title)).size, tasks.length);
+  const attribution = (
+    await db.query("SELECT * FROM revenue_accounts WHERE company_id=$1", [c.id])
+  ).rows;
+  assert.equal(attribution.length, 1);
+  assert.equal(attribution[0].seller_id, c.deal.owner_id);
+  assert.deepEqual(attribution[0].shared_seller_ids, []);
+  assert.equal(attribution[0].first_service_on, null);
+  assert.equal(attribution[0].verified, false);
+  const nextManager = randomUUID();
+  await db.query(
+    "INSERT INTO users(id,name,email,role) VALUES($1,'Next manager',$2,'onboarding')",
+    [nextManager, `${nextManager}@example.test`],
+  );
+  await db.query("UPDATE companies SET owner_id=$2 WHERE id=$1", [
+    c.id,
+    nextManager,
+  ]);
+  assert.equal(
+    (
+      await db.query(
+        "SELECT seller_id FROM revenue_accounts WHERE company_id=$1",
+        [c.id],
+      )
+    ).rows[0].seller_id,
+    c.deal.owner_id,
+  );
 });
 test("handoff refuses missing POS and leaves the original stage unchanged", async () => {
   const c = await customer({ pos: "" });
