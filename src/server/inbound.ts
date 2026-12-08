@@ -185,7 +185,7 @@ async function alertTeam(
       u.id,
       record.company_id,
       title,
-      `${record.name} · ${record.title}. ${commandLeadRoutingEnabled() ? "Open Command Center leads: https://heatinup.linkd.com/command-centre/leads?pipeline=prospecting" : record.brand === "linkd" ? "Open the Linkd lead pipeline: https://sales.linkd.com/?view=intake&pipeline=linkd" : "Open Intake & bookings to review."}`,
+      `${record.name} · ${record.title}. ${commandLeadRoutingEnabled() ? "Open Command Center leads: https://heatinup.linkd.com/command-centre/leads" : record.brand === "linkd" ? "Open the Linkd lead pipeline: https://sales.linkd.com/?view=intake&pipeline=linkd" : "Open Intake & bookings to review."}`,
       `inbound:${eventKey}:${u.id}`,
     );
 }
