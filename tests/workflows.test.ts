@@ -2909,6 +2909,32 @@ test("website intake authenticates all four sources, deduplicates submissions, a
     /source website/,
   );
 });
+test("JewelHire guided-demo intake preserves the app URL for that form and brand", async () => {
+  const service = await import("../src/server/inbound");
+  const pageUrl = "https://app.jewelhire.com/guided-demo?utm_source=partner";
+  const input = service.formInput.parse({
+    ...inboundForm(),
+    form: "Guided demo access",
+    pageUrl,
+  });
+  const { id } = await service.receiveForm("jewelhire", input);
+  assert.equal(
+    (await service.inboundDetail(id)).record.details.pageUrl,
+    pageUrl,
+  );
+  await assert.rejects(service.receiveForm("linkd", input), /source website/);
+  await assert.rejects(
+    service.receiveForm("jewelhire", { ...input, form: "Other" }),
+    /source website/,
+  );
+  await assert.rejects(
+    service.receiveForm("jewelhire", {
+      ...input,
+      pageUrl: "https://app.jewelhire.com/dashboard",
+    }),
+    /source website/,
+  );
+});
 test("shared email matches stay in review instead of attaching a booking to the wrong store", async () => {
   const service = await import("../src/server/inbound");
   const a = await customer(),

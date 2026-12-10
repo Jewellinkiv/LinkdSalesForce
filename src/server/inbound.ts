@@ -213,11 +213,17 @@ export async function receiveForm(
   if (brand === "unknown") throw new HttpError(400, "Choose a website source.");
   if (input.pageUrl) {
     const url = new URL(input.pageUrl);
+    const guidedDemo =
+      brand === "jewelhire" &&
+      input.form === "Guided demo access" &&
+      url.origin === "https://app.jewelhire.com" &&
+      url.pathname === "/guided-demo";
     if (
       url.protocol !== "https:" ||
       url.username ||
       url.password ||
-      ![`${brand}.com`, `www.${brand}.com`].includes(url.hostname)
+      (!guidedDemo &&
+        ![`${brand}.com`, `www.${brand}.com`].includes(url.hostname))
     )
       throw new HttpError(400, "Page URL must belong to the source website.");
   }
