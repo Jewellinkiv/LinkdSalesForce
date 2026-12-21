@@ -7,8 +7,13 @@ export type RevenueRow = {
   sellerName: string | null;
   managerId: string | null;
   managerName: string | null;
+  coManagerId?: string | null;
+  coManagerName?: string | null;
   soldOn: string | null;
   active: boolean;
+  // Present-day contract fields, independent of the payment reporting period.
+  lifecycle?: "prospect" | "onboarding" | "active" | "paused" | "churned";
+  currentMrrCents?: number | null;
   verified: boolean;
   billed: number;
   credits: number;

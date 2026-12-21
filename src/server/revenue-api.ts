@@ -1,3 +1,4 @@
+import { assignActiveManagers } from "./account-managers";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { db, transaction } from "./db";
@@ -50,6 +51,10 @@ export async function revenueRoute(
     );
   if (request.method !== "POST") throw new HttpError(404, "Route not found.");
   const input = body as Record<string, unknown>;
+  if (path === "revenue/manager-preview" || path === "revenue/manager-apply")
+    return json(
+      await assignActiveManagers(user, body, path === "revenue/manager-apply"),
+    );
   if (path === "revenue/account")
     await transaction((tx) =>
       ledger.saveProfile(tx, ledger.profileInput.parse(body), user),

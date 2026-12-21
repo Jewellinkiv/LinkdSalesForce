@@ -16,6 +16,7 @@ export const profileInput = z
     sellerId: z.uuid().nullable(),
     sharedSellerIds: z.array(z.uuid()).max(20).optional(),
     managerId: z.uuid().nullable(),
+    expectedManagerId: z.uuid().optional(),
     soldOn: date.nullable(),
     firstServiceOn: date.nullable(),
     activeFrom: date.nullable(),
@@ -114,9 +115,15 @@ export async function saveProfile(
         input.companyId,
       ])
     ).rows[0] || null;
-  await tx.query(
+  // Older clients omit the original manager. They can still edit a shared
+  // profile as long as the primary assignment is unchanged.
+  const saved = await tx.query(
     `INSERT INTO revenue_accounts(company_id,seller_id,manager_id,sold_on,first_service_on,active_from,active_until,verified,evidence,shared_seller_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,COALESCE($10::uuid[],'{}'))
-    ON CONFLICT(company_id) DO UPDATE SET seller_id=$2,manager_id=$3,sold_on=$4,first_service_on=$5,active_from=$6,active_until=$7,verified=$8,evidence=$9,shared_seller_ids=COALESCE($10::uuid[],revenue_accounts.shared_seller_ids),updated_at=now()`,
+    ON CONFLICT(company_id) DO UPDATE SET seller_id=$2,manager_id=$3,sold_on=$4,first_service_on=$5,active_from=$6,active_until=$7,verified=$8,evidence=$9,shared_seller_ids=COALESCE($10::uuid[],revenue_accounts.shared_seller_ids),updated_at=now()
+    WHERE revenue_accounts.co_manager_id IS NULL OR (
+      revenue_accounts.manager_id=COALESCE($11::uuid,$3)
+      AND revenue_accounts.co_manager_id<>$3
+    )`,
     [
       input.companyId,
       input.sellerId,
@@ -128,8 +135,14 @@ export async function saveProfile(
       input.verified,
       input.evidence,
       input.sharedSellerIds || null,
+      input.expectedManagerId || null,
     ],
   );
+  if (!saved.rowCount)
+    throw new HttpError(
+      409,
+      "Check the current managers before saving. Shared accounts require a distinct primary manager.",
+    );
   await audit(tx, user, "account-profile", input.companyId, {
     previous,
     next: input,
@@ -612,7 +625,7 @@ export async function billingManagement(search = "") {
   const [accounts, links, invoices, checks, runs, remittances, receipts] =
     await Promise.all([
       db.query(
-        `SELECT c.id,c.name,c.owner_id,a.seller_id,a.shared_seller_ids,a.manager_id,a.sold_on::text,a.first_service_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified,COALESCE(a.evidence,'') evidence FROM companies c LEFT JOIN revenue_accounts a ON a.company_id=c.id ORDER BY c.name`,
+        `SELECT c.id,c.name,c.owner_id,a.seller_id,a.shared_seller_ids,a.manager_id,a.co_manager_id,a.sold_on::text,a.first_service_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified,COALESCE(a.evidence,'') evidence FROM companies c LEFT JOIN revenue_accounts a ON a.company_id=c.id ORDER BY c.name`,
       ),
       db.query("SELECT * FROM revenue_links ORDER BY provider,external_id"),
       db.query(

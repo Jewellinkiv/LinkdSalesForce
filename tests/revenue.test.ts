@@ -497,6 +497,34 @@ test("failed import is atomic and billing links cannot silently reassign an acco
     0,
   );
 });
+test("contract snapshot stays distinct from period activity and cash for the selected seller", async () => {
+  await transaction(async (tx) => {
+    await tx.query(
+      "UPDATE companies SET lifecycle='churned',current_mrr_cents=32100 WHERE id=$1",
+      [company],
+    );
+    const report = await reports.revenueReport(
+      "2026-02",
+      sales,
+      sales.id,
+      "either",
+      "all",
+      tx,
+    );
+    const row = report.rows.find((r) => r.companyId === company)!;
+    assert.equal(row.active, true);
+    assert.equal(row.lifecycle, "churned");
+    assert.equal(row.currentMrrCents, 32100);
+    assert.equal(
+      report.rows.some((r) => r.companyId === second),
+      false,
+    );
+    await tx.query(
+      "UPDATE companies SET lifecycle='active',current_mrr_cents=NULL WHERE id=$1",
+      [company],
+    );
+  });
+});
 test("team reports contain no private plans or payouts; a salesperson cannot request another person", async () => {
   const saved = await request("owner/plan", owner, {
     userId: sales.id,
@@ -1492,4 +1520,140 @@ test("Command Center preserves signed identity, self scope, private owner access
     ])
       delete process.env[key];
   }
+});
+
+test("assigns both managers to active accounts once, preserving shared sellers and excluding ended service", async () => {
+  const { assignActiveManagers } =
+    await import("../src/server/account-managers");
+  const id = randomUUID(),
+    expired = randomUUID(),
+    paused = randomUUID(),
+    other = randomUUID();
+  const input = { primary: sales.id, secondary: admin.id };
+  const auditBefore = (
+    await db.query(
+      "SELECT count(*) FROM revenue_audit WHERE action='account-managers'",
+    )
+  ).rows[0].count;
+
+  await db.query(
+    "INSERT INTO companies(id,name,owner_id,lifecycle) VALUES ($1,'Joint',$4,'active'),($2,'Ended',$4,'active'),($3,'Paused',$4,'paused'),($5,'Churned',$4,'churned')",
+    [id, expired, paused, owner.id, other],
+  );
+  await db.query(
+    `INSERT INTO revenue_accounts(company_id,seller_id,shared_seller_ids,active_from,active_until,evidence)
+      VALUES ($1,$2,ARRAY[$3::uuid],'2020-01-01',NULL,'retain'),($4,$2,'{}','2020-01-01','2020-01-31','ended')`,
+    [id, owner.id, admin.id, expired],
+  );
+  const preview = await assignActiveManagers(admin, input, false);
+  assert.ok(preview.changes);
+  assert.equal(
+    preview.changes.some((a) => a.name === "Joint"),
+    true,
+  );
+  assert.equal(
+    preview.changes.some((a) =>
+      ["Ended", "Paused", "Churned"].includes(a.name),
+    ),
+    false,
+  );
+  const confirmed = { ...input, fingerprint: preview.fingerprint };
+  const result = await assignActiveManagers(admin, confirmed, true);
+  assert.ok("applied" in result && result.applied === preview.changes.length);
+  const report = await reports.revenueReport(
+    reportingMonth(),
+    admin,
+    [admin.id, sales.id],
+    "managed",
+  );
+  const matches = report.rows.filter((r) => r.companyId === id);
+  assert.equal(matches.length, 1);
+  assert.deepEqual(matches[0].sellerIds, [owner.id, admin.id]);
+  assert.equal(matches[0].managerId, sales.id);
+  assert.equal(matches[0].coManagerId, admin.id);
+  assert.equal(
+    (
+      await reports.revenueReport(reportingMonth(), admin, admin.id, "managed")
+    ).rows.some((r) => r.companyId === id),
+    true,
+  );
+  assert.equal(
+    (
+      await db.query(
+        "SELECT evidence FROM revenue_accounts WHERE company_id=$1",
+        [id],
+      )
+    ).rows[0].evidence,
+    "retain",
+  );
+  await assert.rejects(assignActiveManagers(admin, confirmed, true), /changed/);
+  assert.equal(
+    Number(
+      (
+        await db.query(
+          "SELECT count(*) FROM revenue_audit WHERE action='account-managers'",
+        )
+      ).rows[0].count,
+    ) - Number(auditBefore),
+    result.applied,
+  );
+});
+
+test("sales accounts cannot apply shared manager changes", async () => {
+  const response = await request("revenue/manager-apply", sales, {
+    primary: sales.id,
+    secondary: admin.id,
+  });
+  assert.equal(response.status, 403);
+});
+
+test("a stale profile cannot replace a shared primary manager", async () => {
+  const id = randomUUID();
+  await db.query(
+    "INSERT INTO companies(id,name,owner_id,lifecycle) VALUES ($1,'Stale profile',$2,'active')",
+    [id, owner.id],
+  );
+  await db.query(
+    "INSERT INTO revenue_accounts(company_id,manager_id,co_manager_id,evidence) VALUES ($1,$2,$3,'retain')",
+    [id, sales.id, admin.id],
+  );
+  const edit = {
+    companyId: id,
+    sellerId: owner.id,
+    managerId: owner.id,
+    soldOn: null,
+    firstServiceOn: null,
+    activeFrom: null,
+    activeUntil: null,
+    verified: false,
+    evidence: "updated",
+  };
+  assert.equal((await request("revenue/account", admin, edit)).status, 409);
+  assert.deepEqual(
+    (
+      await db.query(
+        "SELECT manager_id,co_manager_id,evidence FROM revenue_accounts WHERE company_id=$1",
+        [id],
+      )
+    ).rows[0],
+    { manager_id: sales.id, co_manager_id: admin.id, evidence: "retain" },
+  );
+  assert.equal(
+    (
+      await request("revenue/account", admin, {
+        ...edit,
+        expectedManagerId: sales.id,
+      })
+    ).status,
+    200,
+  );
+  assert.deepEqual(
+    (
+      await db.query(
+        "SELECT manager_id,co_manager_id,evidence FROM revenue_accounts WHERE company_id=$1",
+        [id],
+      )
+    ).rows[0],
+    { manager_id: owner.id, co_manager_id: admin.id, evidence: "updated" },
+  );
 });
