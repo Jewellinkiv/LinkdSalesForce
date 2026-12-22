@@ -86,9 +86,9 @@ export async function revenueReport(
   }
   const [profiles, entries, invoices, reconcile, sync, checks, receiptReview] =
     await Promise.all([
-      connection.query(`SELECT c.id company_id,c.name,c.owner_id,c.lifecycle,a.seller_id,array_remove(ARRAY[a.seller_id] || COALESCE(a.shared_seller_ids,'{}'::uuid[]),NULL) seller_ids,(SELECT string_agg(u.name,', ' ORDER BY u.name) FROM users u WHERE u.id=ANY(array_remove(ARRAY[a.seller_id] || COALESCE(a.shared_seller_ids,'{}'::uuid[]),NULL))) seller_name,COALESCE(a.manager_id,c.owner_id) manager_id,m.name manager_name,
+      connection.query(`SELECT c.id company_id,c.name,c.owner_id,c.lifecycle,c.current_mrr_cents,a.seller_id,array_remove(ARRAY[a.seller_id] || COALESCE(a.shared_seller_ids,'{}'::uuid[]),NULL) seller_ids,(SELECT string_agg(u.name,', ' ORDER BY u.name) FROM users u WHERE u.id=ANY(array_remove(ARRAY[a.seller_id] || COALESCE(a.shared_seller_ids,'{}'::uuid[]),NULL))) seller_name,COALESCE(a.manager_id,c.owner_id) manager_id,m.name manager_name,cm.id co_manager_id,cm.name co_manager_name,
       a.history_cohort,a.sold_on::text,a.active_from::text,a.active_until::text,COALESCE(a.verified,false) verified
-      FROM companies c LEFT JOIN revenue_accounts a ON a.company_id=c.id LEFT JOIN users s ON s.id=a.seller_id LEFT JOIN users m ON m.id=COALESCE(a.manager_id,c.owner_id)
+      FROM companies c LEFT JOIN revenue_accounts a ON a.company_id=c.id LEFT JOIN users s ON s.id=a.seller_id LEFT JOIN users m ON m.id=COALESCE(a.manager_id,c.owner_id) LEFT JOIN users cm ON cm.id=a.co_manager_id AND cm.id IS DISTINCT FROM m.id
       WHERE c.lifecycle IN ('active','paused','churned') OR a.company_id IS NOT NULL OR EXISTS(SELECT 1 FROM revenue_links WHERE company_id=c.id) ORDER BY c.name`),
       loadEntries(previousStart, end, connection),
       connection.query(
@@ -115,7 +115,8 @@ export async function revenueReport(
         owners.some(
           (id) =>
             (relationship !== "managed" && a.seller_ids.includes(id)) ||
-            (relationship !== "sold" && a.manager_id === id),
+            (relationship !== "sold" &&
+              (a.manager_id === id || a.co_manager_id === id)),
         )) &&
       (cohort !== "2026" ||
         a.history_cohort === "2026" ||
@@ -166,7 +167,11 @@ export async function revenueReport(
       sellerName: a.seller_name,
       managerId: a.manager_id,
       managerName: a.manager_name,
+      coManagerId: a.co_manager_id,
+      coManagerName: a.co_manager_name,
       soldOn: a.sold_on,
+      lifecycle: a.lifecycle,
+      currentMrrCents: a.current_mrr_cents,
       active: a.active_from
         ? a.active_from <= monthEnd &&
           (!a.active_until || a.active_until >= `${start}-01`)
