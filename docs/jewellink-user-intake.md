@@ -1,11 +1,24 @@
-# JewelLink user directory intake
+# Product directory intake
 
-The independent jewellink-user-intake Cloud Run Job sends new production JewelLink application accounts to the signed Command Center directory intake. It has no mail provider, newsletter credentials, public route or role in account creation. It does not import customer address books or change subscription status.
+The hourly jewellink-user-intake job reads new business users from JewelLink, Linkd, JewelHire and CountRetail. It matches their other active accounts by normalized email. The start time applies to account creation. It does not backfill the entire historical directory. Pending accounts can qualify later. JewelHire requires an active store assignment, Linkd requires a linked login, and CountRetail requires a login identity or login history and active retailer or agency access. Applicants and customer address books are outside this intake.
 
-Run with a dedicated service identity, a read-only transaction on the JewelLink source, and the existing Command Center intake signing secret. Use the production application database secret for JEWELLINK_SOURCE and the signed lead endpoint secret for COMMAND_LEAD_INTAKE_SECRET. Never log either. Build just this job using scripts/jewellink/cloudbuild.yaml from the checked commit, with the two package manifests and scripts/jewellink as the build context. Pin the resulting image digest.
+## Targeting
 
-MODE=pilot selects exactly the configured PILOT_ADDRESS. MODE=live requires that PILOT_ADDRESS is absent and START_AT matches the UTC start in the private RECEIPT_BUCKET object receipts.json. Initialize that object once with a start timestamp and an empty received array. Keep it across releases. Generation checks prevent lost writes. The ledger holds account ID digests only. The stable Command Center source ID makes a retry after a lost acknowledgment safe.
+In Command Center, select one newsletter list and choose its segment before reviewing recipients.
 
-The job checks accounts created from activation onward and reconsiders incomplete accounts when their name, email and active retailer assignment become available. It excludes demo companies, Academy-only learners and inactive users. A person enters Directory with store and verification context in history. A store name alone never merges records or creates a new opportunity. Existing contact restrictions stay in force. A 409 logs the opaque source key and fails the run for review after processing other users. Resolve ambiguous contact data before the next attempt.
+- **Product · Linkd** includes everyone who uses Linkd, including people who also use other products. Each product has its own tag.
+- **Only · Linkd** includes people who use Linkd alone. Each product has this option.
+- **Product · Multiple** includes users with two or more products.
+- **Product · Any** reaches the combined group once per address in a single campaign. Separate campaigns or publications make independent deliveries.
 
-To stop the integration, pause just the matching Scheduler job. To roll back a code update, restore the prior approved image and retain the same start and receipt object. To verify, check the Cloud Run execution summary and the matching website source receipt prefixed jewellink-user: in Command Center. No web, register, cron service, or schema release is required by this job.
+These ten names are reserved for the sync. The job updates tags on subscribed rows in each existing list, leaves other tags alone, and can remove product tags when access ends. It never subscribes an account, changes contact permission, or sends mail. Existing audience restrictions still apply. Tags appear when populated. A Directory entry with product history can exist without a matching subscription.
+
+## Deployment and recovery
+
+Build scripts/jewellink/cloudbuild.yaml with just scripts/jewellink and the package manifests from the checked commit. Pin the resulting image digest. Use one task, zero automatic retries, a private receipt bucket, and Secret Manager references. The job has no web route or mail credentials. It is independent of registers, user registration and payment services.
+
+JEWELLINK_SOURCE uses the existing production account reader. JEWELHIRE_SOURCE and COUNTRETAIL_SOURCE use dedicated column-limited SELECT roles. LINKD_SOURCE has explicit SET access to linkd_platform_read and linkd_newsletter_intake. DIRECTORY_SCOPE is the approved marketing operator's provider, tenantId, subject and operator id for row-level directory authorization. Revoked directory access fails the run. COMMAND_LEAD_INTAKE_SECRET signs contact history requests. Keep credentials and scope out of logs.
+
+Initialize suite.json once in RECEIPT_BUCKET from the original receipts.json with start and received preserved. Add suite as the second UTC cutover and bindings as an empty object. Pin START_AT and SUITE_START_AT to these timestamps. Keep the original file for rollback. Generation checks prevent lost updates. The new ledger holds digests and Command Center IDs. Source IDs remain stable across retries. MODE=pilot requires PILOT_ADDRESS and all four active accounts for that address. MODE=live requires the pilot setting to be absent.
+
+Check the job summary for accepted, duplicate, deferred and review counts. Conflicting names, changed account identities, different matched records and HTTP 409s are held. Resolve the identity in the source and Command Center before retrying. Review logs contain only opaque source identifiers. Deferred deliveries resume next run. Pause the job schedule during recovery. Restore the prior approved image with its prior settings and receipt object for JewelLink-only operation. Existing tags remain until reconciled, so hold product sends during recovery. No database schema migration is required.

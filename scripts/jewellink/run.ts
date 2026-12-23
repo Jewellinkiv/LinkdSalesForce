@@ -1,4 +1,6 @@
-import { accounts, deliver, identity, payload } from "./directory";
+import { publish, products } from "./directory";
+import { collect, access } from "./sources";
+import { reconcile, syncTags, tracked, people } from "./audience";
 import { z } from "zod";
 const env = process.env;
 function required(key: string) {
@@ -7,6 +9,14 @@ function required(key: string) {
 }
 const ledger = z.object({
   start: z.string().datetime(),
+  suite: z.string().datetime(),
+  bindings: z.record(
+    z.string().regex(/^[a-f0-9]{64}$/),
+    z.object({
+      person: z.string().regex(/^[a-f0-9]{64}$/),
+      record: z.string().uuid(),
+    }),
+  ),
   received: z.array(z.string().regex(/^[a-f0-9]{64}$/)),
 });
 async function storage() {
@@ -24,9 +34,7 @@ async function storage() {
   const { access_token } = await token.json();
   const headers = { Authorization: "Bearer " + access_token };
   const url =
-    "https://storage.googleapis.com/storage/v1/b/" +
-    bucket +
-    "/o/receipts.json";
+    "https://storage.googleapis.com/storage/v1/b/" + bucket + "/o/suite.json";
   const options = {
     headers,
     redirect: "error" as const,
@@ -41,24 +49,31 @@ async function storage() {
     options,
   );
   if (!file.ok) throw Error("Receipt changed");
-  const { start, received } = ledger.parse(await file.json());
-  const known = new Set(received);
+  const { start, suite, received, bindings } = ledger.parse(await file.json());
+  const known = new Map(Object.entries(bindings));
   return {
     start,
+    suite,
+    legacy: new Set(received),
     known,
     async save() {
-      if (known.size === received.length) return;
+      if (known.size === Object.keys(bindings).length) return;
       const saved = await fetch(
         "https://storage.googleapis.com/upload/storage/v1/b/" +
           bucket +
-          "/o?uploadType=media&name=receipts.json&ifGenerationMatch=" +
+          "/o?uploadType=media&name=suite.json&ifGenerationMatch=" +
           generation,
         {
           method: "POST",
           redirect: "error",
           signal: AbortSignal.timeout(12000),
           headers: { ...headers, "Content-Type": "application/json" },
-          body: JSON.stringify({ start, received: [...known] }),
+          body: JSON.stringify({
+            start,
+            suite,
+            received,
+            bindings: Object.fromEntries(known),
+          }),
         },
       );
       if (!saved.ok) throw Error("Receipt write failed");
@@ -68,54 +83,63 @@ async function storage() {
 async function main() {
   const mode = required("MODE"),
     key = required("COMMAND_LEAD_INTAKE_SECRET");
-  const connection = required("JEWELLINK_SOURCE");
-  if (mode === "pilot") {
-    const address = required("PILOT_ADDRESS").toLowerCase();
-    const rows = await accounts(connection, new Date(0), address);
-    if (rows.length !== 1 || rows[0].email !== address)
-      throw Error("Pilot mismatch");
-    const item = payload(rows[0]);
-    if (!item) throw Error("Pilot unavailable");
-    const result = await deliver(item, key);
-    console.log(JSON.stringify({ mode, result }));
-    if (result === "review") throw Error("Match needs review");
-    return;
-  }
-  if (mode !== "live" || env.PILOT_ADDRESS) throw Error("No active mode");
+  if (mode !== "pilot" && mode !== "live") throw Error("No active mode");
+  const pilot =
+    mode === "pilot"
+      ? z.string().email().parse(required("PILOT_ADDRESS")).toLowerCase()
+      : undefined;
+  if (!pilot && env.PILOT_ADDRESS) throw Error("Pilot mismatch");
+  const connections = {
+    JewelLink: required("JEWELLINK_SOURCE"),
+    Linkd: required("LINKD_SOURCE"),
+    JewelHire: required("JEWELHIRE_SOURCE"),
+    CountRetail: required("COUNTRETAIL_SOURCE"),
+  };
+  const scope = access.parse(JSON.parse(required("DIRECTORY_SCOPE")));
   const receipts = await storage();
-  if (receipts.start !== required("START_AT")) throw Error("Cutover mismatch");
-  const rows = await accounts(connection, new Date(receipts.start));
-  let accepted = 0,
-    duplicate = 0,
-    review = 0,
-    excluded = 0;
-  try {
-    for (const row of rows) {
-      const hash = identity(row);
-      if (receipts.known.has(hash)) continue;
-      const item = payload(row);
-      if (!item) {
-        excluded++;
-        continue;
-      }
-      const result = await deliver(item, key);
-      if (result === "review") {
-        review++;
-        console.warn("Review directory match " + hash);
-        continue;
-      }
-      receipts.known.add(hash);
-      if (result === "accepted") accepted++;
-      else duplicate++;
-      if (accepted + duplicate === 100) break;
-    }
-  } finally {
-    await receipts.save();
-    console.log(
-      JSON.stringify({ mode, accepted, duplicate, review, excluded }),
-    );
-  }
-  if (review) throw Error("Review needed");
+  if (
+    receipts.start !== required("START_AT") ||
+    receipts.suite !== required("SUITE_START_AT")
+  )
+    throw Error("Cutover mismatch");
+  const previous = pilot
+    ? []
+    : await tracked(connections.Linkd, receipts.known);
+  const rows = await collect(
+    connections,
+    scope,
+    pilot
+      ? { pilot }
+      : {
+          start: new Date(receipts.start),
+          suite: new Date(receipts.suite),
+          tracked: previous,
+        },
+  );
+  if (
+    pilot &&
+    (rows.some((row) => row.email !== pilot) ||
+      !products.every((p) =>
+        people(rows)
+          .get(pilot)
+          ?.some((a) => a.product === p),
+      ))
+  )
+    throw Error("Pilot mismatch");
+  const { changes, ...stats } = await reconcile(
+    rows,
+    receipts.known,
+    receipts.legacy,
+    (data) => publish(data, key),
+  );
+  if (pilot && stats.review) throw Error("Match needs review");
+  // Clear managed tags only after all sources returned a complete snapshot.
+  const active = people(rows);
+  for (const email of previous) if (!active.has(email)) changes.set(email, []);
+  await receipts.save();
+  const updated = await syncTags(connections.Linkd, changes, pilot);
+  console.log(JSON.stringify({ mode, people: active.size, updated, ...stats }));
+  if (stats.review) throw Error("Review needed");
 }
 main().catch((error) => {
   const message = String(error?.message);

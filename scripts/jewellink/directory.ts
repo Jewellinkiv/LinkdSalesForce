@@ -4,7 +4,21 @@ import { z } from "zod";
 
 export const endpoint =
   "https://linkd-v2-api-en5ridjafa-uc.a.run.app/api/command-centre/leads/intake";
+export const products = [
+  "JewelLink",
+  "Linkd",
+  "JewelHire",
+  "CountRetail",
+] as const;
+export type Product = (typeof products)[number];
+const sites = {
+  JewelLink: "https://ai.jewellink.com/",
+  Linkd: "https://linkd.com/",
+  JewelHire: "https://jewelhire.com/",
+  CountRetail: "https://countretail.com/",
+};
 export type Account = {
+  product?: Product;
   id: string;
   created: Date;
   companyId: string;
@@ -15,13 +29,14 @@ export type Account = {
 };
 export function identity(row: Account) {
   return createHash("sha256")
-    .update("jewellink:user:" + row.id)
+    .update((row.product ?? "JewelLink").toLowerCase() + ":user:" + row.id)
     .digest("hex");
 }
 export function payload(row: Account) {
-  const email = row.email.trim().toLowerCase(),
-    company = row.company.trim(),
-    contact = row.contact.trim();
+  const product = row.product ?? "JewelLink",
+    email = row.email.trim().toLowerCase(),
+    company = (row.company ?? "").trim(),
+    contact = (row.contact ?? "").trim();
   if (
     !row.id ||
     !row.companyId ||
@@ -31,41 +46,40 @@ export function payload(row: Account) {
     contact.length > 200 ||
     !z.string().email().max(254).safeParse(email).success ||
     /@(example\.(com|net|org)|[^@]+\.(test|invalid|localhost))$/.test(email) ||
-    /^(test|demo|sandbox)(\s|$)/i.test(company)
+    /\b(demo|sandbox|practice|test|qa)\b/i.test(company)
   )
     return null;
   return {
     source: "website",
-    externalId: "jewellink-user:" + identity(row),
+    externalId: product.toLowerCase() + "-user:" + identity(row),
     version: 1,
     occurredAt: row.created.toISOString(),
     // This is a person, not a new company or a sale. Store names are not unique.
     company: "",
     contact,
     email,
-    sourceLabel: "JewelLink · New users",
-    sourceUrl: "https://ai.jewellink.com/",
+    sourceLabel: product + " · New users",
+    sourceUrl: sites[product],
     event: "history",
     stage: "Directory",
     notes:
-      "JewelLink account created at " +
+      product +
+      " account created at " +
       company +
       ". " +
-      (row.verified ? "Account email verified." : "Account email unverified.") +
+      (product === "JewelLink"
+        ? row.verified
+          ? "Account email verified."
+          : "Account email unverified."
+        : "Active product access.") +
       " No newsletter consent inferred.",
   };
 }
-// Read the application accounts, never retailers' clients or marketing tables.
-// Revisit initially inactive or incomplete accounts when their onboarding finishes.
-export async function accounts(
-  connection: string,
-  start: Date,
-  pilot?: string,
-) {
+export function database(connection: string) {
   const url = new URL(connection);
   if (!url.hostname.endsWith(".psdb.cloud") || !url.password)
     throw Error("Source configuration");
-  const db = new Client({
+  return new Client({
     host: url.hostname,
     port: Number(url.port || 5432),
     database: url.pathname.slice(1),
@@ -74,35 +88,8 @@ export async function accounts(
     ssl: { rejectUnauthorized: true },
     connectionTimeoutMillis: 10000,
   });
-  await db.connect();
-  try {
-    await db.query(
-      "BEGIN READ ONLY; SET LOCAL statement_timeout='15s'; SET LOCAL TIME ZONE 'UTC'",
-    );
-    const rows = (
-      await db.query<Account>(
-        `
-     SELECT u.id, u."createdAt" AT TIME ZONE 'UTC' AS created, u."companyId",
-       coalesce(nullif(trim(c.name),''),c."companyName",'') AS company,
-       coalesce(nullif(trim(u."fullName"),''),concat_ws(' ',u."firstName",u."lastName")) AS contact,
-       lower(trim(u.email)) AS email,u."emailVerified" IS NOT NULL AS verified
-     FROM public."user" u JOIN public.franchize c ON c.id=u."companyId"
-     WHERE u."isActive" AND c."isActive" AND NOT c."isDemo" AND NOT c."demoSampleData"
-       AND NOT u."isExternalAcademyLearner" AND length(trim(u.email))>0
-       AND u."createdAt" >= $1::timestamp AND u."createdAt" < now() AT TIME ZONE 'UTC'
-       AND ($2::text IS NULL OR lower(trim(u.email))=$2)
-     ORDER BY u."createdAt",u.id`,
-        [start.toISOString(), pilot ?? null],
-      )
-    ).rows;
-    await db.query("ROLLBACK");
-    return rows;
-  } finally {
-    await db.end();
-  }
 }
-
-export async function deliver(
+export async function publish(
   data: NonNullable<ReturnType<typeof payload>>,
   key: string,
   send: typeof fetch = fetch,
@@ -124,10 +111,14 @@ export async function deliver(
       "x-lead-signature": signature,
     },
   });
-  if (r.status === 409) return "review";
+  if (r.status === 409) return null;
   if (r.status !== 200) throw Error("Intake status " + r.status);
   const ack = z
     .object({ id: z.string().uuid(), duplicate: z.boolean() })
     .parse(await r.json());
-  return ack.duplicate ? "duplicate" : "accepted";
+  return ack;
+}
+export async function deliver(...args: Parameters<typeof publish>) {
+  const ack = await publish(...args);
+  return ack ? (ack.duplicate ? "duplicate" : "accepted") : "review";
 }
