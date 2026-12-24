@@ -43,6 +43,40 @@ export const digest = (value: string) =>
     .update("suite:" + value)
     .digest("hex");
 export type Receipt = { person: string; record: string };
+const normalizedName = (row: Account) =>
+  row.contact.trim().toLowerCase().replace(/\s+/g, " ");
+export const personDigest = (row: Account) =>
+  digest(row.email.trim().toLowerCase() + "\n" + normalizedName(row));
+// A reviewed account must still point to the same inbox, company and person.
+// Pin the canonical spelling too, so a changed profile requires a fresh review.
+export const reviewMarker = (row: Account) =>
+  digest("review-account:" + identity(row));
+export const reviewedProfile = (row: Account) =>
+  digest(
+    "review-profile:" +
+      JSON.stringify([identity(row), row.companyId, personDigest(row)]),
+  );
+function reviewedPerson(row: Account, known: Map<string, Receipt>) {
+  const review = known.get(reviewMarker(row));
+  if (!review) return personDigest(row);
+  const email = row.email.trim().toLowerCase();
+  const keys = [
+    reviewedProfile(row),
+    identity(row),
+    digest("email:" + email),
+    digest((row.product ?? "JewelLink") + ":" + email),
+  ];
+  for (const key of keys) {
+    const receipt = known.get(key);
+    if (
+      !receipt ||
+      receipt.person !== review.person ||
+      receipt.record !== review.record
+    )
+      return null;
+  }
+  return review.person;
+}
 export async function reconcile(
   rows: Account[],
   known: Map<string, Receipt>,
@@ -57,13 +91,19 @@ export async function reconcile(
     review = 0,
     deferred = 0;
   for (const [email, accounts] of people(rows)) {
-    const names = new Set(
-      accounts.map((a) => a.contact.trim().toLowerCase().replace(/\s+/g, " ")),
-    );
-    const person = digest(email + "\n" + [...names][0]);
+    const person = reviewedPerson(accounts[0], known);
+    if (
+      !person ||
+      accounts.some((row) => reviewedPerson(row, known) !== person)
+    ) {
+      review++;
+      console.warn("Review directory match " + identity(accounts[0]));
+      changes.set(email, []);
+      continue;
+    }
     const active = new Map<Product, Account>();
     const records = new Set<string>();
-    let conflict = names.size !== 1;
+    let conflict = false;
     for (const row of accounts) {
       const p = row.product ?? "JewelLink";
       if (!active.has(p)) active.set(p, row);
