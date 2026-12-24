@@ -80,3 +80,60 @@ test("two different Command Center contacts cannot share one product audience", 
   assert.equal(result.review, 1);
   assert.deepEqual(result.changes.get(email), []);
 });
+
+import { identity } from "../scripts/jewellink/directory";
+import {
+  digest,
+  personDigest,
+  reviewMarker,
+  reviewedProfile,
+} from "../scripts/jewellink/audience";
+
+function reviewedPair() {
+  const a = account("Linkd"),
+    b = { ...account("CountRetail"), contact: "JONES WILLIAM" };
+  const known = new Map<string, Receipt>();
+  const receipt = { person: personDigest(a), record: "one" };
+  for (const row of [a, b]) {
+    for (const key of [
+      identity(row),
+      digest(row.product + ":" + email),
+      digest("email:" + email),
+      reviewMarker(row),
+      reviewedProfile(row),
+    ])
+      known.set(key, receipt);
+  }
+  return { a, b, known };
+}
+test("a reviewed name order survives replay and loss of one product", async () => {
+  const { a, b, known } = reviewedPair();
+  const replay = async () => assert.fail("must not republish");
+  const both = await reconcile([b, a], known, new Set(), replay);
+  assert.equal(both.review, 0);
+  assert.equal(both.changes.get(email)?.includes("Product · Multiple"), true);
+  const one = await reconcile([b], known, new Set(), replay);
+  assert.equal(one.changes.get(email)?.includes("Only · CountRetail"), true);
+});
+test("a review never transfers to another company", async () => {
+  const { a, b, known } = reviewedPair();
+  const held = await reconcile(
+    [a, { ...b, companyId: "other" }],
+    known,
+    new Set(),
+    async () => assert.fail(),
+  );
+  assert.equal(held.review, 1);
+  assert.deepEqual(held.changes.get(email), []);
+});
+test("a review never covers a different spelling or a replacement profile", async () => {
+  const { a, b, known } = reviewedPair();
+  const held = await reconcile(
+    [a, { ...b, contact: "Someone Else" }],
+    known,
+    new Set(),
+    async () => assert.fail(),
+  );
+  assert.equal(held.review, 1);
+  assert.deepEqual(held.changes.get(email), []);
+});
