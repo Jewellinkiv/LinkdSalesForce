@@ -307,6 +307,7 @@ export async function syncStripeRevenue(
   }
   const runId = randomUUID();
   let count = 0;
+  let phase = "account verification";
   try {
     await db.query(
       "INSERT INTO revenue_sync_runs(id,status) VALUES($1,'running')",
@@ -326,6 +327,11 @@ export async function syncStripeRevenue(
       throw new Error(
         "Existing revenue history belongs to another Stripe account",
       );
+    // Under the exclusive import lock a previous unfinished run is abandoned.
+    await lock.query(
+      "UPDATE revenue_sync_runs SET status='failed',completed_at=now(),error='Interrupted before completion' WHERE status='running' AND id<>$1 AND source_account=$2",
+      [runId, account.id],
+    );
     await db.query(
       "UPDATE revenue_sync_runs SET source_account=$2 WHERE id=$1",
       [runId, account.id],
@@ -412,12 +418,15 @@ export async function syncStripeRevenue(
       const failure = results.find((r) => r.status === "rejected");
       if (failure?.status === "rejected") throw failure.reason;
     };
+    phase = "invoice import";
     for await (const invoice of linkedInvoices()) {
       batch.push(invoice);
       if (batch.length === 8) await flush();
     }
     if (batch.length) await flush();
+    phase = "receipt reconciliation";
     await syncStandaloneStripeReceipts(stripe, [...customers], onProgress);
+    phase = "balance reconciliation";
     // Manual balance adjustments are credits too; credit-note balance entries are
     // excluded here because the credit note itself is already recorded above.
     for (const customer of customers)
@@ -452,7 +461,7 @@ export async function syncStripeRevenue(
         runId,
         error instanceof HttpError
           ? error.message
-          : "Stripe sync incomplete. Check source access, currency, account and mode; retry to resume safely.",
+          : `Stripe sync incomplete during ${phase}. Check source access, currency, account and mode.`,
       ],
     );
     throw error;
