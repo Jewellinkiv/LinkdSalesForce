@@ -467,9 +467,14 @@ export type EntryInput = {
 export async function putEntry(tx: Connection, e: EntryInput) {
   if (!Number.isSafeInteger(e.amount) || e.amount < 0 || e.amount > 1000000000)
     throw new Error("Invalid source amount");
-  await tx.query(
+  // An invoice payment keeps its ID across collection attempts. A later
+  // successful attempt can replace the original failed Stripe charge.
+  const saved = await tx.query(
     `INSERT INTO revenue_entries(id,provider,external_id,invoice_id,kind,amount_cents,occurred_at,status,payment_reference,source_reference,stripe_receipt_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-    ON CONFLICT(provider,external_id) DO UPDATE SET amount_cents=$6,occurred_at=$7,status=$8,source_reference=$10 WHERE revenue_entries.invoice_id IS NOT DISTINCT FROM $4::uuid AND revenue_entries.stripe_receipt_id IS NOT DISTINCT FROM $11::text AND revenue_entries.kind=$5`,
+    ON CONFLICT(provider,external_id) DO UPDATE SET amount_cents=$6,occurred_at=$7,status=$8,source_reference=$10,
+      payment_reference=CASE WHEN EXCLUDED.provider='stripe' AND EXCLUDED.kind='payment' AND EXCLUDED.invoice_id IS NOT NULL
+        THEN EXCLUDED.payment_reference ELSE revenue_entries.payment_reference END
+    WHERE revenue_entries.invoice_id IS NOT DISTINCT FROM $4::uuid AND revenue_entries.stripe_receipt_id IS NOT DISTINCT FROM $11::text AND revenue_entries.kind=$5`,
     [
       randomUUID(),
       e.provider,
@@ -484,6 +489,8 @@ export async function putEntry(tx: Connection, e: EntryInput) {
       e.stripeReceiptId || null,
     ],
   );
+  if (saved.rowCount !== 1)
+    throw new Error("Revenue entry belongs to another document or kind");
 }
 
 export const historyInput = z

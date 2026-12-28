@@ -838,7 +838,39 @@ test("Stripe backfill reads all pages, counts proven cash only, preserves credit
       typeof syncStripeRevenue
     >[0];
     assert.equal((await syncStripeRevenue(source)).invoices, 3);
+    // A stale reference from an earlier failed attempt must be corrected
+    // on the existing invoice payment without another cash entry.
+    const previous = await db.query(
+      "UPDATE revenue_entries SET payment_reference='ch_earlier_failure' WHERE provider='stripe' AND external_id='ip_fixture' RETURNING id",
+    );
+    const interrupted = randomUUID();
+    await db.query(
+      "INSERT INTO revenue_sync_runs(id,status,source_account) VALUES($1,'running','acct_fixture')",
+      [interrupted],
+    );
     await syncStripeRevenue(source);
+    assert.deepEqual(
+      (
+        await db.query(
+          "SELECT id,payment_reference,status FROM revenue_entries WHERE provider='stripe' AND external_id='ip_fixture'",
+        )
+      ).rows,
+      [
+        {
+          id: previous.rows[0].id,
+          payment_reference: "ch_fixture",
+          status: "confirmed",
+        },
+      ],
+    );
+    assert.equal(
+      (
+        await db.query("SELECT status FROM revenue_sync_runs WHERE id=$1", [
+          interrupted,
+        ])
+      ).rows[0].status,
+      "failed",
+    );
     const oct = await reports.revenueReport("2026-10", owner),
       nov = await reports.revenueReport("2026-11", owner);
     assert.equal(oct.totals.collected, 40000);
